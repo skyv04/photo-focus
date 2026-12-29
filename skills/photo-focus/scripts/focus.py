@@ -46,10 +46,21 @@ def check_runtime():
             raise ValueError(f"Expected {line}; use the skill's pinned environment.")
 
 
+def single_photo(source):
+    if source.format == "MPO" and source.n_frames == 2:
+        # Some cameras record a dependent JPEG preview as a second MP entry.
+        primary, preview = (entry["Attribute"] for entry in source.mpinfo[0xB002])
+        return (primary["MPType"] == "Baseline MP Primary Image"
+                and primary["DependentParentImageFlag"]
+                and preview["DependentChildImageFlag"]
+                and preview["MPType"].startswith("Large Thumbnail ("))
+    return (source.format in {"JPEG", "PNG", "HEIF", "TIFF", "WEBP"}
+            and getattr(source, "n_frames", 1) == 1)
+
+
 def read_photo(path):
     with Image.open(path) as source:
-        if (source.format not in {"JPEG", "PNG", "HEIF", "TIFF", "WEBP"}
-                or getattr(source, "n_frames", 1) != 1):
+        if not single_photo(source):
             raise ValueError("Use a single-frame JPEG, PNG, HEIC, TIFF or WebP photo.")
         w, h = source.size
         if min(w, h) < 160 or w * h > 64_000_000 or max(w, h) > 6 * min(w, h):
@@ -163,7 +174,7 @@ def proof(rgb, result, faces):
 def render(path, args):
     rgb = read_photo(path)
     manual = read_mask(args.mask, rgb.shape) if args.mask else None
-    mask, depth, faces, disagreement = subject.select(rgb, args.models, manual)
+    mask, depth, faces, disagreement = subject.select(rgb, args.models, manual, args.low_memory)
     if args.review_dir:
         args.review_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         stream = io.BytesIO()
@@ -171,6 +182,8 @@ def render(path, args):
         saved = save_new(args.review_dir / f"{path.stem}_mask.png", stream.getvalue())
         print(f"Mask: {saved}", flush=True)
     subject.validate(rgb, mask, faces, disagreement)
+    if args.low_memory and manual is None:
+        raise Review("Check the depth-based mask, then re-run the original with --mask.")
     near, room = optics.curves(rgb)
     foreground, amounts = restore.foreground(rgb, mask, faces, near, args.models / "defocus.pth")
     background = optics.background(rgb, mask, depth, room)
@@ -190,11 +203,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("photos", type=Path, nargs="+")
     parser.add_argument("--models", type=Path, default=models.DEFAULT)
+    parser.add_argument("--low-memory", action="store_true",
+                        help="Skip segmentation: draft a depth mask with --review-dir or edit with --mask")
     parser.add_argument("--mask", type=Path, help="One full-size grayscale PNG, white protects")
     parser.add_argument("--review-dir", type=Path, help="Also save a local mask and comparison")
     args = parser.parse_args()
     if args.mask and len(args.photos) != 1:
         parser.error("A custom mask applies to exactly one photo.")
+    if args.low_memory and not (args.mask or args.review_dir):
+        parser.error("Use --low-memory with --review-dir for a draft or --mask for an edit.")
     cv.setNumThreads(1)
     cv.ocl.setUseOpenCL(False)
     pillow_heif.register_heif_opener()

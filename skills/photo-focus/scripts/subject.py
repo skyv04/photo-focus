@@ -7,11 +7,17 @@ import onnxruntime as ort
 from optics import Review, blur, byte, fit, gray, smooth
 
 
-def session(path):
+def session(path, low_memory=False):
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
+    options.intra_op_num_threads = 2 if low_memory else 4
     options.inter_op_num_threads = 1
     options.use_deterministic_compute = True
+    if low_memory:
+        # Avoid retaining intermediates and the large ARM convolution workspace.
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+        options.add_session_config_entry("session.disable_prepacking", "1")
+        options.add_session_config_entry("mlas.disable_kleidiai", "1")
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
@@ -91,20 +97,47 @@ def relative_depth(z, alpha):
     return np.clip((float(near) - z) / float(near - far), 0, 1)
 
 
-def select(rgb, directory, manual=None):
+def depth_draft(image, z, faces, original_shape):
+    far, near = map(float, np.percentile(z, (10, 90)))
+    # A close object can be well in front of the people we need to protect.
+    scale = np.array([z.shape[1] / original_shape[1], z.shape[0] / original_shape[0]] * 2)
+    regions = [face_core(np.rint(box * scale).astype(int), z.shape) for box in faces]
+    for region in regions:
+        crop = z[region]
+        if crop.size:
+            near = min(near, float(np.percentile(crop, 5)))
+    if near - far < 1e-5:
+        raise Review("No distinct depth boundary. Provide a full-size subject mask.")
+
+    # Keep the main foreground and any separate groups containing faces.
+    alpha = smooth(0.35, 0.85, (z - far) / (near - far))
+    count, labels, stats, _ = cv.connectedComponentsWithStats((alpha > 0.1).astype(np.uint8))
+    keep = np.zeros(count, np.uint8)
+    keep[1 + np.argmax(stats[1:, cv.CC_STAT_AREA])] = 1
+    for region in regions:
+        keep[labels[region]] = 1
+    keep[0] = 0
+    alpha *= cv.dilate(keep[labels], np.ones((13, 13), np.uint8))
+    return refine(image, alpha)
+
+
+def select(rgb, directory, manual=None, low_memory=False):
     image = fit(rgb, 1680)
     h, w = image.shape[:2]
     faces = face_boxes(rgb, directory / "faces.onnx")
     scale = min(518 / min(w, h), 868 / max(w, h))
     size = tuple(14 * round(n * scale / 14) for n in (w, h))
-    z = predict(session(directory / "depth.onnx"), image, size)
+    z = predict(session(directory / "depth.onnx", low_memory), image, size)
     mask, disagreement = manual, 0
     if mask is None:
-        alpha, conflict = segmentation(image, directory / "subject.onnx")
-        # Protect nearer objects even if only one segmentation included them.
-        protect = smooth(0.19, 0.0, blur(relative_depth(z, alpha), 1.25))
-        disagreement = np.sum(conflict & (protect < 0.98)) / np.sum(alpha >= 0.5)
-        alpha = np.maximum(refine(image, alpha), protect)
+        if low_memory:
+            alpha = depth_draft(image, z, faces, rgb.shape)
+        else:
+            alpha, conflict = segmentation(image, directory / "subject.onnx")
+            # Protect nearer objects even if only one segmentation included them.
+            protect = smooth(0.19, 0.0, blur(relative_depth(z, alpha), 1.25))
+            disagreement = np.sum(conflict & (protect < 0.98)) / np.sum(alpha >= 0.5)
+            alpha = np.maximum(refine(image, alpha), protect)
         mask = cv.resize(byte(255 * alpha), (rgb.shape[1], rgb.shape[0]), interpolation=cv.INTER_LINEAR)
 
     # Calibrate from the final matte so replaying that exact PNG is identical.

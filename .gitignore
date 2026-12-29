@@ -5,4 +5,5 @@
 !/README.md
 !/skills/photo-focus/SKILL.md
 !/skills/photo-focus/requirements.txt
+!/skills/photo-focus/requirements-termux.txt
 !/skills/photo-focus/scripts/*.py

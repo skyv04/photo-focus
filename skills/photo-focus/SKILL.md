@@ -12,15 +12,29 @@ clothes, framing, and location unchanged. Do not upload any photo, mask, or proo
 Set `ROOT` to the absolute folder containing this SKILL.md, not the current
 project. Use the existing pinned environment for your shell:
 
-- macOS or Linux: `PY="$HOME/.cache/photo-focus/venv-v1/bin/python"`
+- macOS or Linux (including Debian in Termux): `PY="$HOME/.cache/photo-focus/venv-v1/bin/python"`
 - Windows PowerShell: `$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"`
 
 ### One-time setup
 
 Skip this step if already installed. Only when package and public model
-downloads are permitted, use Python 3.12 and the block for your shell.
+downloads are permitted, use the block for your platform. Use Python 3.12
+except on Debian 12 in Termux.
 
-**macOS or Linux**
+**Debian 12 in Termux (ARM64)**
+
+Run inside Debian, not native Termux. Use Debian's `python3.11-venv`,
+`libgfortran5` and `libgomp1` with the CPU-only requirements. Do not fall
+back to the generic Linux install or install into the system Python.
+
+```sh
+/usr/bin/python3.11 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip --require-virtualenv install --only-binary=:all: --no-cache-dir \
+    -r "$ROOT/requirements-termux.txt" &&
+  "$PY" "$ROOT/scripts/models.py" --fetch
+```
+
+**macOS or other Linux**
 
 ```sh
 python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
@@ -39,9 +53,26 @@ py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
 ### Edit
 
 Pass one or more absolute paths to originals. Do not include past edits,
-thumbnails, masks or proofs in a folder batch.
+thumbnails, masks or proofs in a folder batch. On Android, process one photo
+at a time and do not automatically retry if Android stops Termux.
 
-**macOS or Linux**
+**Debian in Termux**
+
+Use `--low-memory` to avoid loading the large segmentation model. If there
+is no reviewed mask, draft one in a private directory first:
+
+```sh
+"$PY" "$ROOT/scripts/focus.py" --low-memory --review-dir "$HOME/.cache/photo-focus/review" "/sdcard/DCIM/Camera/group.jpg"
+```
+
+`REVIEW` (exit 2) is intentional for a draft. Inspect the PNG printed after
+`Mask:` and correct it if needed. Only then pass its actual path with the original:
+
+```sh
+"$PY" "$ROOT/scripts/focus.py" --low-memory --mask "$HOME/.cache/photo-focus/review/group_mask.png" "/sdcard/DCIM/Camera/group.jpg"
+```
+
+**macOS or other Linux**
 
 ```sh
 "$PY" "$ROOT/scripts/focus.py" "/absolute/path/photo.JPG"

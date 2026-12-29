@@ -1,0 +1,4 @@
+# Require the CPU build even if PyPI also offers a CUDA build for Linux ARM64.
+--find-links https://download.pytorch.org/whl/cpu/torch/
+torch==2.14.1+cpu
+-r requirements.txt

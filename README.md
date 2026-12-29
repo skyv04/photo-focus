@@ -11,15 +11,16 @@ Photos stay on your device and the original is never overwritten.
 
 ## Setup
 
-[macOS](#macos) | [Linux](#linux) | [Windows](#windows) | [Copilot CLI](#copilot-cli)
+[macOS](#macos) | [Linux](#linux) | [Android (Termux)](#android-termux) | [Windows](#windows) | [Copilot CLI](#copilot-cli)
 
-Install **Python 3.12**. Extract the [latest ZIP](https://github.com/skyv04/photo-focus/releases/latest)
-or clone this repository. Open a terminal in the folder containing `skills/`.
+On Android, start with [Debian in Termux](#android-termux) below. On desktop,
+install **Python 3.12** and extract the [latest ZIP](https://github.com/skyv04/photo-focus/releases/latest)
+or clone this repository. Run commands from the folder containing `skills/`.
 Keep the whole folder, not just `SKILL.md`.
 
 Run the setup block for your platform once. It downloads the Python packages
-and about 408 MiB of models. To edit, replace the last quoted argument in
-your platform's edit command with the full path to your photo.
+and about 408 MiB of models. To edit, replace the example photo path with
+the full path to your photo.
 
 ### macOS
 
@@ -43,7 +44,7 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 
 ### Linux
 
-**Not yet tested on Linux.** The pinned packages have builds for x86-64 and
+**Not yet tested on desktop Linux.** The pinned packages have builds for x86-64 and
 ARM64 with glibc 2.28 or later. Use Bash and make sure Python's `venv` module
 is installed. Restoration runs on the CPU.
 
@@ -61,6 +62,69 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 ```bash
 "$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/focus.py "$HOME/Pictures/group.jpg"
 ```
+
+### Android (Termux)
+
+**Tested on ARM64 in Debian 12 under `proot-distro`.** The wheels need
+glibc, so use Debian's Python 3.11, not native Termux Python. The Termux
+requirements select CPU-only PyTorch instead of downloading several GB of
+NVIDIA libraries.
+
+**One-time setup**
+
+In **Termux**, run `termux-setup-storage` once and grant access if you want
+to edit photos under `/sdcard`. With `proot-distro` 5, skip the first two
+lines if you already have Debian 12:
+
+```sh
+pkg install proot-distro
+proot-distro install debian:12
+proot-distro login debian
+```
+
+In **Debian**, install prerequisites as root:
+
+```sh
+apt update && apt install ca-certificates git libgfortran5 libgomp1 python3.11-venv
+```
+
+As your usual Debian user, open your existing checkout or clone it under
+`$HOME` with `git clone https://github.com/skyv04/photo-focus && cd photo-focus`.
+Keep the checkout and virtual environment off `/sdcard`. Use `"$PY"` as
+shown, not a bare `python -m pip` that can change shared packages.
+
+```bash
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+/usr/bin/python3.11 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip --require-virtualenv install --only-binary=:all: --no-cache-dir \
+    -r skills/photo-focus/requirements-termux.txt &&
+  "$PY" skills/photo-focus/scripts/models.py --fetch
+```
+
+**Edit a photo**
+
+Use `--low-memory` and one photo at a time. The default segmentation model
+can exhaust memory and cause Android to stop Termux even for small photos.
+First, use the smaller depth model to draft a mask in a private folder:
+
+```bash
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+PHOTO="/sdcard/DCIM/Camera/group.jpg"
+REVIEW="$HOME/.cache/photo-focus/review"
+"$PY" skills/photo-focus/scripts/focus.py --low-memory --review-dir "$REVIEW" "$PHOTO"
+```
+
+`REVIEW` (exit code 2) is expected. This step does not save an edit.
+Inspect the PNG shown after `Mask:` and correct it if needed. White protects
+the subject, black marks the background. Use that exact mask path with the
+**original** photo in the same shell:
+
+```bash
+"$PY" skills/photo-focus/scripts/focus.py --low-memory --mask "$REVIEW/group_mask.png" "$PHOTO"
+```
+
+An ONNX Runtime warning about GPU discovery at `/sys/class/drm` does not
+require changing permissions. Photo Focus uses the CPU here.
 
 ### Windows
 
@@ -93,6 +157,7 @@ start a new Copilot session and give it the full path to your photo.
 | --- | --- | --- |
 | macOS | `copilot skill add "$PWD/skills"` | `/photo-focus "/Users/you/Pictures/group.jpg"` |
 | Linux | `copilot skill add "$PWD/skills"` | `/photo-focus "/home/you/Pictures/group.jpg"` |
+| Termux (inside Debian) | `copilot skill add "$PWD/skills"` | `/photo-focus "/sdcard/DCIM/Camera/group.jpg"` |
 | Windows (PowerShell) | `copilot skill add "$PWD\skills"` | `/photo-focus "C:\Users\you\Pictures\group.jpg"` |
 
 Keep the registered folder in place. Other assistants can use the same
@@ -103,16 +168,19 @@ Keep the registered folder in place. Other assistants can use the same
 The Python commands edit photos offline. To edit a batch, pass multiple
 quoted photo paths. For more control, add an option before the photo path:
 
-- `--review-dir "PRIVATE_FOLDER"` saves a full-size mask and side-by-side proof.
+- `--review-dir "PRIVATE_FOLDER"` saves a full-size mask and side-by-side proof for an edit.
 - `--mask "MASK.png"` uses a corrected mask for **one** original photo.
+- `--low-memory` skips automatic segmentation. [Draft a mask or use a reviewed one](#android-termux).
 
 Run `models.py` without `--fetch` to verify the local models. For a different
 model directory, pass `--models "MODEL_FOLDER"` to both scripts. A missing or
 changed weight stops processing; never disable the digest checks.
 
 Use opaque, single-frame SDR JPEG, PNG, HEIC, TIFF or WebP photos, at least
-160 pixels per side, up to 64 MP and 6:1. Output is full display resolution,
-orientation-corrected sRGB, without source EXIF or GPS. PNG stays lossless;
+160 pixels per side, up to 64 MP and 6:1. A camera JPEG with a second frame
+marked as a dependent thumbnail uses only the primary photo.
+Output is full display resolution, orientation-corrected sRGB, without
+source EXIF or GPS. PNG stays lossless;
 other inputs export as quality-98, 4:4:4 JPEG. `photo.JPG` becomes
 `photo_v2.JPG`; occupied names get a numeric suffix. Optional proof files
 contain personal imagery: store them only in a private local directory.
@@ -129,8 +197,9 @@ detail before and after editing against an exposure-only baseline.
 
 ## What stays consistent
 
-Two segmentation passes, relative depth and a separate face check protect
-the foreground. A measured focus map limits multiscale restoration to soft
+Automatic selection uses two segmentation passes. Both automatic and masked
+edits use relative depth and a separate face check to protect the foreground.
+A measured focus map limits multiscale restoration to soft
 areas. The lens filter excludes subject colors before convolution. Exposure
 curves adapt to the scene; the renderer checks face detail, background
 softness, clipping and export dimensions before writing.
