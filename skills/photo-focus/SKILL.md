@@ -9,11 +9,18 @@ clothes, framing, and location unchanged. Do not upload any photo, mask, or proo
 
 ## Run
 
-Resolve `ROOT` to the absolute folder containing this SKILL.md, not the current
-project. Use absolute input paths. On macOS or Linux, set
-`PY="$HOME/.cache/photo-focus/venv-v1/bin/python"`. Use the existing pinned
-environment when available. If setup is needed, use Python 3.12 and, only
-when package and public model downloads are permitted, run:
+Set `ROOT` to the absolute folder containing this SKILL.md, not the current
+project. Use the existing pinned environment for your shell:
+
+- macOS or Linux: `PY="$HOME/.cache/photo-focus/venv-v1/bin/python"`
+- Windows PowerShell: `$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"`
+
+### One-time setup
+
+Skip this step if already installed. Only when package and public model
+downloads are permitted, use Python 3.12 and the block for your shell.
+
+**macOS or Linux**
 
 ```sh
 python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
@@ -21,14 +28,32 @@ python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
 "$PY" "$ROOT/scripts/models.py" --fetch
 ```
 
-For each request run the same recipe. Pass one or more original paths; do not
-include past edits, thumbnails, masks or proofs in a folder batch.
+**Windows PowerShell**
+
+```powershell
+py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
+& $PY -m pip install --only-binary=:all: -r "$ROOT\requirements.txt"
+& $PY "$ROOT\scripts\models.py" --fetch
+```
+
+### Edit
+
+Pass one or more absolute paths to originals. Do not include past edits,
+thumbnails, masks or proofs in a folder batch.
+
+**macOS or Linux**
 
 ```sh
 "$PY" "$ROOT/scripts/focus.py" "/absolute/path/photo.JPG"
 ```
 
-For tricky edges or groups, add `--review-dir "/private/local/directory"` for
+**Windows PowerShell**
+
+```powershell
+& $PY "$ROOT\scripts\focus.py" "C:\Photos\photo.JPG"
+```
+
+For tricky edges or groups, add `--review-dir "PRIVATE_FOLDER"` for
 a full-size mask and a side-by-side comparison. Use a private directory outside
 any shared folder or checkout. The left image is the source; the right is the
 edit. The strip shows native crops from up to six detected faces.
@@ -45,7 +70,7 @@ edit. The strip shows native crops from up to six detected faces.
 - `REVIEW` means no final for that input. If selection is the issue, refine the
   grayscale mask locally at the displayed original dimensions. White protects
   all foreground, black marks background, gray is only for soft edges. Re-run
-  the **original** with `--mask "/path/corrected.png"` for that photo only.
+  the **original** with `--mask "MASK.png"` for that photo only.
   Never reuse masks from different poses or weaken a check to obtain a result.
 - If highlights are blown out or real detail is lost, say so. Do not invent
   eyelashes, replace faces, or promise an exact reconstruction. Report any

@@ -11,38 +11,104 @@ Photos stay on your device and the original is never overwritten.
 
 ## Setup
 
-Extract the [latest release](https://github.com/skyv04/photo-focus/releases/latest)
-or clone this repository. Keep the folder in a stable location. On macOS or
-Linux, run these commands from the folder containing `skills/` using native
-Python 3.12 (arm64 on Apple silicon):
+[macOS](#macos) | [Linux](#linux) | [Windows](#windows) | [Copilot CLI](#copilot-cli)
+
+Install **Python 3.12**. Extract the [latest ZIP](https://github.com/skyv04/photo-focus/releases/latest)
+or clone this repository. Open a terminal in the folder containing `skills/`.
+Keep the whole folder, not just `SKILL.md`.
+
+Run the setup block for your platform once. It downloads the Python packages
+and about 408 MiB of models. To edit, replace the last quoted argument in
+your platform's edit command with the full path to your photo.
+
+### macOS
+
+**Tested on Apple silicon.** Use Terminal on macOS 14 or later with native
+arm64 Python. The pinned PyTorch version does not provide an Intel Mac build.
+
+**One-time setup**
 
 ```sh
-ROOT="$PWD/skills/photo-focus"
-PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
-"$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements.txt"
-"$PY" "$ROOT/scripts/models.py" --fetch
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+"$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements.txt
+"$PY" skills/photo-focus/scripts/models.py --fetch
 ```
 
-Setup downloads about 408 MiB of model data in addition to Python packages.
-`models.py` without `--fetch` only verifies the local files. To use another
-model directory pass `--models /absolute/path` to both scripts. A missing or
-changed weight stops processing; never disable the digest checks.
+**Edit a photo**
 
-To make the skill available to Copilot CLI across projects, register the
-**directory** from the checkout root with `copilot skill add "$PWD/skills"`.
-Run `copilot skill list` to check discovery. In a new session try
-`/photo-focus "/photos/group.heic"`. A single SKILL.md URL does not include the scripts. Other
-assistants can use the same [skill instructions](skills/photo-focus/SKILL.md)
-or invoke Python directly.
+```sh
+"$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/focus.py "$HOME/Pictures/group.jpg"
+```
+
+### Linux
+
+**Not yet tested on Linux.** The pinned packages have builds for x86-64 and
+ARM64 with glibc 2.28 or later. Use Bash and make sure Python's `venv` module
+is installed. Restoration runs on the CPU.
+
+**One-time setup**
+
+```bash
+python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+"$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements.txt
+"$PY" skills/photo-focus/scripts/models.py --fetch
+```
+
+**Edit a photo**
+
+```bash
+"$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/focus.py "$HOME/Pictures/group.jpg"
+```
+
+### Windows
+
+**Not yet tested on Windows.** Use **PowerShell** with x64 Python 3.12 and
+the `py` launcher. Restoration runs on the CPU. You do not need to activate
+the environment or change PowerShell's execution policy.
+
+**One-time setup**
+
+```powershell
+py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
+$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"
+& $PY -m pip install --only-binary=:all: -r .\skills\photo-focus\requirements.txt
+& $PY .\skills\photo-focus\scripts\models.py --fetch
+```
+
+**Edit a photo**
+
+```powershell
+& "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" .\skills\photo-focus\scripts\focus.py "$HOME\Pictures\group.jpg"
+```
+
+## Copilot CLI
+
+Optional. After setup, register the `skills` directory once from the same
+folder. Run `copilot skill list` to confirm `photo-focus` is enabled, then
+start a new Copilot session and give it the full path to your photo.
+
+| Platform | Run once in your terminal | Example in Copilot |
+| --- | --- | --- |
+| macOS | `copilot skill add "$PWD/skills"` | `/photo-focus "/Users/you/Pictures/group.jpg"` |
+| Linux | `copilot skill add "$PWD/skills"` | `/photo-focus "/home/you/Pictures/group.jpg"` |
+| Windows (PowerShell) | `copilot skill add "$PWD\skills"` | `/photo-focus "C:\Users\you\Pictures\group.jpg"` |
+
+Keep the registered folder in place. Other assistants can use the same
+[skill instructions](skills/photo-focus/SKILL.md) or invoke Python directly.
 
 ## Edit offline
 
-```sh
-"$PY" "$ROOT/scripts/focus.py" "/photos/landscape.JPG" "/photos/group.heic"
-"$PY" "$ROOT/scripts/focus.py" --review-dir "$HOME/.cache/photo-focus/proofs" "/photos/group.heic"
-"$PY" "$ROOT/scripts/focus.py" --mask "/photos/corrected.png" "/photos/group.heic"
-```
+The Python commands edit photos offline. To edit a batch, pass multiple
+quoted photo paths. For more control, add an option before the photo path:
+
+- `--review-dir "PRIVATE_FOLDER"` saves a full-size mask and side-by-side proof.
+- `--mask "MASK.png"` uses a corrected mask for **one** original photo.
+
+Run `models.py` without `--fetch` to verify the local models. For a different
+model directory, pass `--models "MODEL_FOLDER"` to both scripts. A missing or
+changed weight stops processing; never disable the digest checks.
 
 Use opaque, single-frame SDR JPEG, PNG, HEIC, TIFF or WebP photos, at least
 160 pixels per side, up to 64 MP and 6:1. Output is full display resolution,
