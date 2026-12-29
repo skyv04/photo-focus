@@ -24,7 +24,8 @@ except on Debian 12 in Termux.
 **Debian 12 in Termux (ARM64)**
 
 Run inside Debian, not native Termux. Use Debian's `python3.11-venv`,
-`libgfortran5` and `libgomp1` with the CPU-only requirements. Do not fall
+`libgfortran5` and `libgomp1` with the Termux requirements (CPU PyTorch
+and NCNN for optional Vulkan restoration). Do not fall
 back to the generic Linux install or install into the system Python.
 
 ```sh
@@ -72,6 +73,11 @@ is no reviewed mask, draft one in a private directory first:
 "$PY" "$ROOT/scripts/focus.py" --low-memory --mask "$HOME/.cache/photo-focus/review/group_mask.png" "/sdcard/DCIM/Camera/group.jpg"
 ```
 
+If Debian already sees a hardware Vulkan device, add `--vulkan` to the
+edit to offload Restormer convolutions to it. Keep `--low-memory`: the
+ONNX models still run on the CPU. For a soft face, include `--review-dir`
+on the edit too, and inspect the comparison before reporting a result.
+
 **macOS or other Linux**
 
 ```sh
@@ -103,6 +109,8 @@ edit. The strip shows native crops from up to six detected faces.
   all foreground, black marks background, gray is only for soft edges. Re-run
   the **original** with `--mask "MASK.png"` for that photo only.
   Never reuse masks from different poses or weaken a check to obtain a result.
+- A comparison can be **preview only** when the face lacks reliable detail.
+  Do not deliver it as a finished edit or try another mask to bypass that check.
 - If highlights are blown out or real detail is lost, say so. Do not invent
   eyelashes, replace faces, or promise an exact reconstruction. Report any
   withheld inputs separately from successful edits. Keep review files private.

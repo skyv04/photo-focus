@@ -49,26 +49,36 @@ class Restormer:
             del features, a, b
         return x
 
-    @torch.inference_mode()
-    def residual(self, patch, size, flip=False):
-        source = patch[:, ::-1] if flip else patch
-        source = cv.resize(source.astype(np.float32), (size, size), interpolation=cv.INTER_AREA)
-        x = torch.from_numpy(source / 255).movedim(-1, 0)[None].to(self.device, self.dtype)
+    def down(self, x, name):
+        return F.pixel_unshuffle(self.conv(x, name), 2), x
+
+    def up(self, x, skip, name):
+        return torch.cat((F.pixel_shuffle(self.conv(x, name), 2), skip), dim=1)
+
+    def network(self, x):
         x = self.conv(x, "patch_embed.proj")
         skips = []
         for level, count in enumerate((4, 6, 6), 1):
             x = self.stage(x, f"encoder_level{level}", count)
-            skips.append(x)
-            x = F.pixel_unshuffle(self.conv(x, f"down{level}_{level + 1}.body.0"), 2)
+            x, skip = self.down(x, f"down{level}_{level + 1}.body.0")
+            skips.append(skip)
         x = self.stage(x, "latent", 8)
         for level in (3, 2, 1):
-            x = F.pixel_shuffle(self.conv(x, f"up{level + 1}_{level}.body.0"), 2)
-            x = torch.cat((x, skips.pop()), dim=1)
+            x = self.up(x, skips.pop(), f"up{level + 1}_{level}.body.0")
             if level != 1:
                 x = self.conv(x, f"reduce_chan_level{level}")
             x = self.stage(x, f"decoder_level{level}", 4 if level == 1 else 6)
-        change = self.conv(self.stage(x, "refinement", 4), "output")
-        delta = gray(change[0].movedim(0, -1).float().cpu().numpy() * 255)
+        return self.conv(self.stage(x, "refinement", 4), "output")
+
+    @torch.inference_mode()
+    def predict(self, source):
+        x = torch.from_numpy(source).movedim(-1, 0)[None].to(self.device, self.dtype)
+        return self.network(x)[0].movedim(0, -1).float().cpu().numpy()
+
+    def residual(self, patch, size, flip=False):
+        source = patch[:, ::-1] if flip else patch
+        source = cv.resize(source.astype(np.float32), (size, size), interpolation=cv.INTER_AREA)
+        delta = gray(self.predict(source / 255) * 255)
         if not np.isfinite(delta).all():
             raise Review("Non-finite restoration result.")
         delta = cv.resize(delta, patch.shape[:2][::-1], interpolation=cv.INTER_CUBIC)
@@ -90,7 +100,8 @@ def focus_map(rgb, mask, faces):
         ratio = np.sqrt(high / np.maximum(low, 0.01))
         return smooth(0.56, 0.33, ratio) * smooth(0.55, 1.65, np.sqrt(low))
 
-    face_amounts = []
+    native_amounts, face_amounts = [], []
+    review_only = False
     for box in faces:
         region = face_core(box, mask.shape)
         low, high = broad[region].mean(), fine[region].mean()
@@ -101,7 +112,13 @@ def focus_map(rgb, mask, faces):
         texture = np.mean((mid_band - blur(crop, 0.65)) ** 2)
         if signal < 1.0 or (signal < 2.25 and texture < 0.20 * signal):
             raise Review("A face is too defocused to restore reliably.")
-        face_amounts.append(float(amount(high, low)))
+        # Below one gray level RMS, native sensor noise can look sharper than the face.
+        if texture < 1.0 and texture < 0.20 * signal:
+            review_only = True
+        native = float(amount(high, low))
+        native_amounts.append(native)
+        scaled = float(amount(texture, signal)) if max(box[2:]) > 512 else 0
+        face_amounts.append(max(native, scaled))
 
     def local(values):
         grid = cv.resize(values, (w // 8, h // 8), interpolation=cv.INTER_AREA)
@@ -110,10 +127,10 @@ def focus_map(rgb, mask, faces):
     # Compare frequency bands, rather than deciding that low-contrast skin is blurry.
     support = np.maximum(local(core.astype(np.float32)), 0.01)
     strength = amount(local(fine * core) / support, local(broad * core) / support)
-    if (strength > 0.2).mean() < 0.01 and max(face_amounts, default=0) < 0.1:
+    if (strength > 0.2).mean() < 0.01 and max(native_amounts, default=0) < 0.1:
         strength.fill(0)
     strength = cv.resize(strength, (w, h), interpolation=cv.INTER_LINEAR)
-    for box, value in zip(faces, face_amounts):
+    for box, value in zip(faces, native_amounts):
         x, y, width, height = box
         rows = slice(max(y, 0), min(y + height, h))
         cols = slice(max(x, 0), min(x + width, w))
@@ -123,7 +140,7 @@ def focus_map(rgb, mask, faces):
         area = strength[rows, cols]
         area += weight * (value - area)
     strength[strength < 0.1] = 0
-    return strength, face_amounts
+    return strength, face_amounts, review_only
 
 
 def patch_at(image, x, y, side):
@@ -137,7 +154,7 @@ def patch_at(image, x, y, side):
     return patch, dst, src
 
 
-def tiles(model, image, active, side, pad):
+def tiles(model, image, active, side, pad, size):
     h, w = active.shape
     total = np.zeros_like(active)
     weights = np.zeros_like(active)
@@ -150,10 +167,12 @@ def tiles(model, image, active, side, pad):
             patch, dst, src = patch_at(image, x, y, side)
             if not active[dst].any():
                 continue
-            delta = model.residual(patch, 384, flip=side == 384)
+            delta = model.residual(patch, size, flip=side == size)
             total[dst] += delta[src] * window[src]
             weights[dst] += window[src]
-    return total / np.maximum(weights, 1e-6)
+    np.maximum(weights, 1e-6, out=weights)
+    total /= weights
+    return total
 
 
 def recover_band(patch, correction):
@@ -176,25 +195,51 @@ def recover_band(patch, correction):
     return 14 * np.tanh(band / 14) * weight
 
 
-def optical_change(model, rgb, active, faces, face_amounts):
-    delta = 0.51 * tiles(model, rgb, active, 512, 48)
-    delta += 0.49 * tiles(model, rgb, active, 384, 40)
-    extra, weights = np.zeros_like(delta), np.zeros_like(delta)
-    for (x, y, w, h), amount in zip(faces, face_amounts):
-        if amount < 0.1 or max(w, h) > 512:
-            continue
-        side = 256 if max(w, h) < 160 else 512
-        patch, dst, src = patch_at(rgb, x + (w - side) // 2, y + (h - side) // 2, side)
-        face = sum(weight * model.residual(patch, size * side // 512)
-                   for size, weight in ((512, 0.41), (384, 0.37), (256, 0.22)))
-        face += recover_band(patch, face)
-        v = np.abs(np.arange(side, dtype=np.float32) / side - 0.5)
-        taper = smooth(250 / 512, 182 / 512, np.maximum(v[:, None], v))[src]
-        extra[dst] += (face[src] - delta[dst]) * taper
-        weights[dst] += taper
-    delta += 0.52 * extra / np.maximum(weights, 1)
+def optical_change(model, rgb, active, faces, compact):
+    size = 192 if compact else 384
+    delta = 0.51 * tiles(model, rgb, active, size * 4 // 3, 32 if compact else 48, size)
+    delta += 0.49 * tiles(model, rgb, active, size, 28 if compact else 40, size)
+    if faces:
+        extra, weights = np.zeros_like(delta), np.zeros_like(delta)
+        for x, y, w, h in faces:
+            side = 256 if max(w, h) < 160 else 512
+            patch, dst, src = patch_at(rgb, x + (w - side) // 2, y + (h - side) // 2, side)
+            limit = 256 if compact else side
+            face = sum(weight * model.residual(patch, scale * limit // 512)
+                       for scale, weight in ((512, 0.41), (384, 0.37), (256, 0.22)))
+            face += recover_band(patch, face)
+            v = np.abs(np.arange(side, dtype=np.float32) / side - 0.5)
+            taper = smooth(250 / 512, 182 / 512, np.maximum(v[:, None], v))[src]
+            extra[dst] += (face[src] - delta[dst]) * taper
+            weights[dst] += taper
+        delta += 0.52 * extra / np.maximum(weights, 1)
+        del extra, weights
     delta -= 0.90 * blur(delta, 20)
     return 36 * np.tanh(delta / 36) * active * 0.98
+
+
+def large_face(model, rgb, box, amount, guard, delta):
+    # A native tile can contain just one eye. Estimate a whole-face correction
+    # instead, enlarging only the luminance residual, never the source pixels.
+    x, y, w, h = box
+    side = min(round(1.5 * max(w, h)), *rgb.shape[:2])
+    left = min(max(x + (w - side) // 2, 0), rgb.shape[1] - side)
+    top = min(max(y + (h - side) // 2, 0), rgb.shape[0] - side)
+    region = np.s_[top:top + side, left:left + side]
+    patch = fit(rgb[region], 256)
+    a = model.residual(patch, 256)
+    b = model.residual(patch, 224, flip=True)
+    a -= 0.90 * blur(a, 20)
+    b -= 0.90 * blur(b, 20)
+    # Keep only shifts supported by both orientations and scales.
+    change = np.where(a * b > 0, np.sign(a) * np.minimum(abs(a), abs(b)), 0)
+    change = 36 * np.tanh(change / 36)
+    pos = (np.arange(len(patch), dtype=np.float32) + 0.5) * side / len(patch)
+    dx = (pos + left - x) / w - 0.5
+    dy = (pos + top - y) / h - 0.5
+    weight = smooth(0.67, 0.39, np.hypot(dx, dy[:, None]))
+    change = cv.resize(change, (side, side), interpolation=cv.INTER_CUBIC)
+    delta[region] += amount * cv.resize(weight, (side, side)) * (change * guard[region] - delta[region])
 
 
 def offset(image, delta):
@@ -226,20 +271,7 @@ def facial_highlights(rgb, faces):
     return pull
 
 
-def foreground(rgb, mask, faces, table, model_path):
-    strength, face_amounts = focus_map(rgb, mask, faces)
-    dist = cv.distanceTransform((mask >= 250).astype(np.uint8), cv.DIST_L2, 5)
-    guard = smooth(1, max(4, min(20, max(mask.shape) / 336)), dist)
-    del dist
-    pull = facial_highlights(rgb, faces)
-    active = guard * strength
-    if active.any():
-        delta = optical_change(Restormer(model_path), rgb, active, faces, face_amounts)
-        rgb = offset(rgb, delta)
-        del delta
-    del active
-
-    graded = cv.LUT(rgb, table)
+def detail_shift(graded, guard, strength, pull):
     y = gray(graded)
     a, b, c = blur(y, 1.1), blur(y, 2.85), blur(y, 7.45)
     signal = blur(np.abs(a - b) + np.abs(b - c), 2.6)
@@ -251,4 +283,47 @@ def foreground(rgb, mask, faces, table, model_path):
     bump = np.tanh(detail / limit) * limit * smooth(252, 224, y) * smooth(4, 20, y)
     bump *= guard * (0.18 + 0.82 * strength)
     bump -= 9 * pull * guard * smooth(132, 214, y)
-    return offset(graded, bump), face_amounts
+    return bump
+
+
+def foreground(rgb, mask, faces, table, model_path, restorer=Restormer, compact=False, preview=False):
+    strength, face_amounts, review_only = focus_map(rgb, mask, faces)
+    if review_only and not preview:
+        raise Review("A face lacks reliable fine detail. Use --review-dir for a private comparison only.")
+    dist = cv.distanceTransform((mask >= 250).astype(np.uint8), cv.DIST_L2, 5)
+    guard = smooth(1, max(4, min(20, max(mask.shape) / 336)), dist)
+    del dist
+    pull = facial_highlights(rgb, faces)
+    active = guard * strength
+    small, large = [], []
+    for box, amount in zip(faces, face_amounts):
+        if amount < 0.1:
+            continue
+        if max(box[2:]) <= 512:
+            small.append(box)
+        else:
+            large.append((box, amount))
+    native = active.any()
+    if native or large:
+        model = restorer(model_path)
+        delta = optical_change(model, rgb, active, small, compact) if native else active
+        for box, amount in large:
+            large_face(model, rgb, box, amount, guard, delta)
+        del model
+        rgb = offset(rgb, delta)
+        del delta
+    del active
+
+    graded = cv.LUT(rgb, table)
+    del rgb
+    if not compact:
+        return offset(graded, detail_shift(graded, guard, strength, pull)), face_amounts, review_only
+
+    # Include the full radius of the widest Gaussian (4 * sigma) across strip seams.
+    result = np.empty_like(graded)
+    for start in range(0, len(graded), 512):
+        end = min(start + 512, len(graded))
+        rows = slice(max(0, start - 96), min(end + 96, len(graded)))
+        bump = detail_shift(graded[rows], guard[rows], strength[rows], pull[rows])
+        result[start:end] = offset(graded[start:end], bump[start - rows.start:end - rows.start])
+    return result, face_amounts, review_only

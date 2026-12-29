@@ -68,7 +68,7 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 **Tested on ARM64 in Debian 12 under `proot-distro`.** The wheels need
 glibc, so use Debian's Python 3.11, not native Termux Python. The Termux
 requirements select CPU-only PyTorch instead of downloading several GB of
-NVIDIA libraries.
+NVIDIA libraries. They also install NCNN for optional Vulkan restoration.
 
 **One-time setup**
 
@@ -123,8 +123,24 @@ the subject, black marks the background. Use that exact mask path with the
 "$PY" skills/photo-focus/scripts/focus.py --low-memory --mask "$REVIEW/group_mask.png" "$PHOTO"
 ```
 
-An ONNX Runtime warning about GPU discovery at `/sys/class/drm` does not
-require changing permissions. Photo Focus uses the CPU here.
+**Optional Adreno GPU restoration**
+
+If `vulkaninfo --summary` inside Debian lists a hardware GPU (tested on
+Adreno 840 with Turnip), add `--vulkan` to the **edit**, not the mask draft.
+For an existing environment, first repeat the `"$PY" -m pip` step above
+to install the new pin. The Python packages do not install a Vulkan driver.
+
+```bash
+"$PY" skills/photo-focus/scripts/focus.py --low-memory --vulkan \
+  --mask "$REVIEW/group_mask.png" --review-dir "$REVIEW" "$PHOTO"
+```
+
+When restoration is needed, NCNN runs the Restormer convolutions on the GPU
+using the same verified weights. Attention matrix products, depth, segmentation,
+face detection and compositing still use the CPU. The flag rejects software
+Vulkan; omit it for CPU restoration. It does not make the full segmentation
+model safe on a phone. An ONNX Runtime warning about `/sys/class/drm` does
+not require changing permissions.
 
 ### Windows
 
@@ -170,7 +186,8 @@ quoted photo paths. For more control, add an option before the photo path:
 
 - `--review-dir "PRIVATE_FOLDER"` saves a full-size mask and side-by-side proof for an edit.
 - `--mask "MASK.png"` uses a corrected mask for **one** original photo.
-- `--low-memory` skips automatic segmentation. [Draft a mask or use a reviewed one](#android-termux).
+- `--low-memory` skips automatic segmentation and limits restoration memory. [Draft a mask or use a reviewed one](#android-termux).
+- `--vulkan` uses NCNN for foreground restoration with the Termux dependencies.
 
 Run `models.py` without `--fetch` to verify the local models. For a different
 model directory, pass `--models "MODEL_FOLDER"` to both scripts. A missing or
@@ -186,9 +203,14 @@ other inputs export as quality-98, 4:4:4 JPEG. `photo.JPG` becomes
 contain personal imagery: store them only in a private local directory.
 
 `REVIEW` means no final image was saved for that input. Check the mask if a
-person is missing, or try a sharper original if detail has been lost. A custom
-mask must be a grayscale PNG at the displayed photo dimensions: white protects
-the foreground, black marks the background, and gray blends the edges.
+person is missing. If a face has too little reliable fine detail, `--review-dir`
+can give a private comparison only, with the original on the left. Inspect the
+native crops; a sharper-looking edge is not proof of recovered detail. Use a
+sharper original for an export.
+
+A custom mask must be a grayscale PNG at the displayed photo dimensions:
+white protects the foreground, black marks the background, and gray blends
+the edges.
 
 Exit code 0 means all inputs passed, 2 means review is needed, and 1 indicates
 an input, setup or processing error. In a batch, read the per-photo results.
@@ -199,14 +221,16 @@ detail before and after editing against an exposure-only baseline.
 
 Automatic selection uses two segmentation passes. Both automatic and masked
 edits use relative depth and a separate face check to protect the foreground.
-A measured focus map limits multiscale restoration to soft
-areas. The lens filter excludes subject colors before convolution. Exposure
+A measured focus map limits multiscale restoration to soft areas. Large
+faces receive a whole-face check at a common scale, separately from native
+texture. The lens filter excludes subject colors before convolution. Exposure
 curves adapt to the scene; the renderer checks face detail, background
 softness, clipping and export dimensions before writing.
 
 Use the same original, mask, pinned versions and hardware for repeatable
 results. Apple silicon uses Metal for restoration when available; other hosts
-use CPU, which can be much slower. Floating-point results can vary across
+default to CPU. `--low-memory` and `--vulkan` use smaller restoration tiles
+of at most 256 pixels per side. Floating-point results can vary across
 devices. Automatic masks are estimates, not hand-traced outlines. Severe
 defocus or clipping can destroy information that no filter can recover.
 

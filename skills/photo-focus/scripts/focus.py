@@ -149,6 +149,13 @@ def quality(rgb, table, encoded, mask, faces, face_amounts):
         old, new = detail(before[region]), detail(after[region])
         if new < old * (1.07 if amount > 0.5 else 0.94) or new > 3 * old + 0.5:
             raise Review("Facial detail could not be preserved or recovered reliably.")
+        if amount > 0.5:
+            # Native noise and unrelated sharp objects cannot stand in for visible facial detail.
+            source = detail(optics.fit(gray(rgb[region]), 100))
+            baseline = detail(optics.fit(before[region], 100))
+            restored = detail(optics.fit(after[region], 100))
+            if restored < 1.07 * max(source, baseline):
+                raise Review("No reliable improvement at face scale. Try a sharper original.")
     return decoded, f"faces {len(faces)}, foreground {fg[0]:.2f}->{fg[1]:.2f}, background {bg[0]:.2f}->{bg[1]:.2f}"
 
 
@@ -159,7 +166,9 @@ def proof(rgb, result, faces):
         width = small.shape[1]
         count = min(len(faces), 6)
         if count:
-            side = min(256, width // count, *pic.shape[:2])
+            # A fixed 256 px center crop can show only the nose of a close portrait.
+            extent = max(max(box[2:]) for box in faces[:count])
+            side = min(max(256, extent), width // count, *pic.shape[:2])
             strip = np.full((side, width, 3), 28, np.uint8)
             for i, (x, y, w, h) in enumerate(faces[:count]):
                 left = min(max(x + (w - side) // 2, 0), pic.shape[1] - side)
@@ -185,7 +194,9 @@ def render(path, args):
     if args.low_memory and manual is None:
         raise Review("Check the depth-based mask, then re-run the original with --mask.")
     near, room = optics.curves(rgb)
-    foreground, amounts = restore.foreground(rgb, mask, faces, near, args.models / "defocus.pth")
+    foreground, amounts, review_only = restore.foreground(
+        rgb, mask, faces, near, args.models / "defocus.pth", restorer=args.restorer,
+        compact=args.low_memory or args.vulkan, preview=bool(args.review_dir))
     background = optics.background(rgb, mask, depth, room)
     result = optics.composite(foreground, background, mask)
     suffix = path.suffix if path.suffix.lower() in {".jpg", ".jpeg", ".png"} else ".jpg"
@@ -195,6 +206,8 @@ def render(path, args):
     if args.review_dir:
         saved = save_new(args.review_dir / f"{path.stem}_review.jpg", proof(rgb, decoded, faces))
         print(f"Comparison: {saved}")
+    if review_only:
+        raise Review("A face lacks reliable fine detail. The comparison is a preview only.")
     saved = save_new(path.with_name(path.stem + "_v2" + suffix), data)
     print(f"Saved: {saved} ({report})", flush=True)
 
@@ -205,8 +218,10 @@ def main():
     parser.add_argument("--models", type=Path, default=models.DEFAULT)
     parser.add_argument("--low-memory", action="store_true",
                         help="Skip segmentation: draft a depth mask with --review-dir or edit with --mask")
+    parser.add_argument("--vulkan", action="store_true",
+                        help="Use a hardware Vulkan GPU for Restormer via NCNN, not for segmentation")
     parser.add_argument("--mask", type=Path, help="One full-size grayscale PNG, white protects")
-    parser.add_argument("--review-dir", type=Path, help="Also save a local mask and comparison")
+    parser.add_argument("--review-dir", type=Path, help="Save a private mask and comparison (may be preview only)")
     args = parser.parse_args()
     if args.mask and len(args.photos) != 1:
         parser.error("A custom mask applies to exactly one photo.")
@@ -218,7 +233,13 @@ def main():
     try:
         check_runtime()
         models.verify(args.models)
-    except (OSError, ValueError) as exc:
+        args.restorer = restore.Restormer
+        if args.vulkan:
+            import vulkan_restore
+            args.restorer = vulkan_restore.backend()
+    except ImportError as exc:
+        parser.exit(1, f"Vulkan needs the pinned Termux environment: {exc}\n")
+    except (OSError, ValueError, RuntimeError) as exc:
         parser.exit(1, f"Setup failed: {exc}\n")
     status = 0
     for path in args.photos:
@@ -227,6 +248,9 @@ def main():
         except Review as exc:
             print(f"REVIEW {path}: {exc} No final written.", file=sys.stderr)
             status = status or 2
+        except MemoryError:
+            print(f"ERROR {path}: Not enough memory to edit this photo. No final written.", file=sys.stderr)
+            status = 1
         except (OSError, ValueError, RuntimeError, ImageCms.PyCMSError, cv.error) as exc:
             print(f"ERROR {path}: {exc}", file=sys.stderr)
             status = 1

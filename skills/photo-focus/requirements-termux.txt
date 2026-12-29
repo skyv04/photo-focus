@@ -1,4 +1,6 @@
 # Require the CPU build even if PyPI also offers a CUDA build for Linux ARM64.
 --find-links https://download.pytorch.org/whl/cpu/torch/
 torch==2.14.1+cpu
+# Optional at runtime: --vulkan uses this ARM64 wheel for restoration.
+ncnn==1.0.20261020
 -r requirements.txt
