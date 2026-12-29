@@ -1,0 +1,220 @@
+"""Photo Focus: edit a full-resolution photo locally without replacing any file."""
+
+import argparse
+import io
+import os
+import struct
+import sys
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+import onnxruntime as ort
+import PIL
+import pillow_heif
+import torch
+from PIL import Image, ImageCms, ImageOps
+
+import models
+import optics
+import restore
+import subject
+from optics import Review, blur, gray
+
+
+SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+# LittleCMS inserts the current time, which would change otherwise identical files.
+_profile = SRGB.tobytes()
+PROFILE = _profile[:24] + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + _profile[36:]
+
+
+def check_runtime():
+    installed = {
+        "numpy": np.__version__,
+        "onnxruntime": ort.__version__,
+        "opencv-python-headless": cv.__version__,
+        "Pillow": PIL.__version__,
+        "pillow-heif": pillow_heif.__version__,
+        "torch": torch.__version__.split("+")[0],
+    }
+    requirements = Path(__file__).resolve().parents[1] / "requirements.txt"
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        name, version = line.split("==")
+        if name == "opencv-python-headless":
+            version = version.rsplit(".", 1)[0]
+        if installed[name] != version:
+            raise ValueError(f"Expected {line}; use the skill's pinned environment.")
+
+
+def read_photo(path):
+    with Image.open(path) as source:
+        if (source.format not in {"JPEG", "PNG", "HEIF", "TIFF", "WEBP"}
+                or getattr(source, "n_frames", 1) != 1):
+            raise ValueError("Use a single-frame JPEG, PNG, HEIC, TIFF or WebP photo.")
+        w, h = source.size
+        if min(w, h) < 160 or w * h > 64_000_000 or max(w, h) > 6 * min(w, h):
+            raise ValueError("Use a photo at least 160 px on each side, up to 64 MP and 6:1.")
+        image = ImageOps.exif_transpose(source)
+        if image.has_transparency_data:
+            if image.convert("RGBA").getchannel("A").getextrema() != (255, 255):
+                raise ValueError("Use an opaque input photo.")
+            image = image.convert("RGB")
+        if image.mode not in ("RGB", "CMYK", "L", "P"):
+            raise ValueError("Convert the source to a standard 8-bit SDR photo first.")
+        profile = image.info.get("icc_profile")
+        if image.mode == "P":
+            image = image.convert("RGB")
+        if profile:
+            image = ImageCms.profileToProfile(image, io.BytesIO(profile), SRGB, outputMode="RGB")
+        else:
+            image = image.convert("RGB")
+        return np.asarray(image)
+
+
+def read_mask(path, shape):
+    with Image.open(path) as image:
+        if (image.format != "PNG" or image.mode not in ("1", "L") or getattr(image, "n_frames", 1) != 1
+                or image.size != shape[:2][::-1] or image.has_transparency_data):
+            raise ValueError("Use an opaque grayscale PNG matching the displayed photo dimensions.")
+        return np.asarray(image.convert("L"))
+
+
+def encode(rgb, png=False):
+    stream = io.BytesIO()
+    image = Image.fromarray(rgb)
+    if png:
+        image.save(stream, "PNG", icc_profile=PROFILE)
+    else:
+        image.save(stream, "JPEG", quality=98, subsampling=0, optimize=True, icc_profile=PROFILE)
+    return stream.getvalue()
+
+
+def save_new(path, data):
+    number = 1
+    while True:
+        target = path if number == 1 else path.with_stem(f"{path.stem}_{number}")
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            number += 1
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def detail(y, region=None):
+    band = blur(y, 0.8) - blur(y, 2.7)
+    count = y.size if region is None else cv.countNonZero(region)
+    if count < 64:
+        raise Review("Too little area to measure the result.")
+    return cv.norm(band, cv.NORM_L2, region) / np.sqrt(count)
+
+
+def quality(rgb, table, encoded, mask, faces, face_amounts):
+    with Image.open(io.BytesIO(encoded)) as final:
+        if final.size != rgb.shape[:2][::-1] or final.info.get("icc_profile") != PROFILE:
+            raise Review("Export dimensions or color profile changed.")
+        decoded = np.asarray(final)
+    # Use the exposure-only image as the baseline so grading cannot masquerade as focus.
+    before, after = gray(cv.LUT(rgb, table)), gray(decoded)
+    kernel = np.ones((11, 11), np.uint8)
+    core = cv.erode((mask >= 250).astype(np.uint8), kernel)
+    away = cv.erode((mask <= 5).astype(np.uint8), kernel)
+    fg = detail(before, core), detail(after, core)
+    bg = detail(before, away), detail(after, away)
+    if fg[1] < 0.94 * fg[0] - 0.1 or fg[1] > 3 * fg[0] + 0.5:
+        raise Review("Foreground detail changed outside the natural range.")
+    if bg[1] > 0.91 * bg[0] + 0.19:
+        raise Review("No reliable reduction in background detail.")
+    if (after[core > 0] >= 254).mean() > (before[core > 0] >= 254).mean() + 0.002:
+        raise Review("The edit introduced clipped highlights.")
+    for box, amount in zip(faces, face_amounts):
+        region = subject.face_core(box, mask.shape)
+        old, new = detail(before[region]), detail(after[region])
+        if new < old * (1.07 if amount > 0.5 else 0.94) or new > 3 * old + 0.5:
+            raise Review("Facial detail could not be preserved or recovered reliably.")
+    return decoded, f"faces {len(faces)}, foreground {fg[0]:.2f}->{fg[1]:.2f}, background {bg[0]:.2f}->{bg[1]:.2f}"
+
+
+def proof(rgb, result, faces):
+    columns = []
+    for pic in (rgb, result):
+        small = optics.fit(pic, 1080)
+        width = small.shape[1]
+        count = min(len(faces), 6)
+        if count:
+            side = min(256, width // count, *pic.shape[:2])
+            strip = np.full((side, width, 3), 28, np.uint8)
+            for i, (x, y, w, h) in enumerate(faces[:count]):
+                left = min(max(x + (w - side) // 2, 0), pic.shape[1] - side)
+                top = min(max(y + (h - side) // 2, 0), pic.shape[0] - side)
+                start = (width - count * side) // 2 + i * side
+                strip[:, start:start + side] = pic[top:top + side, left:left + side]
+            small = np.vstack((small, strip))
+        columns.append(small)
+    return encode(np.hstack(columns))
+
+
+def render(path, args):
+    rgb = read_photo(path)
+    manual = read_mask(args.mask, rgb.shape) if args.mask else None
+    mask, depth, faces, disagreement = subject.select(rgb, args.models, manual)
+    if args.review_dir:
+        args.review_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stream = io.BytesIO()
+        Image.fromarray(mask).save(stream, "PNG")
+        saved = save_new(args.review_dir / f"{path.stem}_mask.png", stream.getvalue())
+        print(f"Mask: {saved}", flush=True)
+    subject.validate(rgb, mask, faces, disagreement)
+    near, room = optics.curves(rgb)
+    foreground, amounts = restore.foreground(rgb, mask, faces, near, args.models / "defocus.pth")
+    background = optics.background(rgb, mask, depth, room)
+    result = optics.composite(foreground, background, mask)
+    suffix = path.suffix if path.suffix.lower() in {".jpg", ".jpeg", ".png"} else ".jpg"
+    data = encode(result, png=suffix.lower() == ".png")
+    del result, background, foreground
+    decoded, report = quality(rgb, near, data, mask, faces, amounts)
+    if args.review_dir:
+        saved = save_new(args.review_dir / f"{path.stem}_review.jpg", proof(rgb, decoded, faces))
+        print(f"Comparison: {saved}")
+    saved = save_new(path.with_name(path.stem + "_v2" + suffix), data)
+    print(f"Saved: {saved} ({report})", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("photos", type=Path, nargs="+")
+    parser.add_argument("--models", type=Path, default=models.DEFAULT)
+    parser.add_argument("--mask", type=Path, help="One full-size grayscale PNG, white protects")
+    parser.add_argument("--review-dir", type=Path, help="Also save a local mask and comparison")
+    args = parser.parse_args()
+    if args.mask and len(args.photos) != 1:
+        parser.error("A custom mask applies to exactly one photo.")
+    cv.setNumThreads(1)
+    cv.ocl.setUseOpenCL(False)
+    pillow_heif.register_heif_opener()
+    try:
+        check_runtime()
+        models.verify(args.models)
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Setup failed: {exc}\n")
+    status = 0
+    for path in args.photos:
+        try:
+            render(path, args)
+        except Review as exc:
+            print(f"REVIEW {path}: {exc} No final written.", file=sys.stderr)
+            status = status or 2
+        except (OSError, ValueError, RuntimeError, ImageCms.PyCMSError, cv.error) as exc:
+            print(f"ERROR {path}: {exc}", file=sys.stderr)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,8 @@
+*
+!*/
+!/.gitignore
+!/LICENSE
+!/README.md
+!/skills/photo-focus/SKILL.md
+!/skills/photo-focus/requirements.txt
+!/skills/photo-focus/scripts/*.py

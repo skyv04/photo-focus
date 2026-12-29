@@ -1,0 +1,125 @@
+"""Find the subject, protect nearer objects and independently check every detected face."""
+
+import cv2 as cv
+import numpy as np
+import onnxruntime as ort
+
+from optics import Review, blur, byte, fit, gray, smooth
+
+
+def session(path):
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 4
+    options.inter_op_num_threads = 1
+    options.use_deterministic_compute = True
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def predict(model, image, size):
+    x = cv.resize(image, size, interpolation=cv.INTER_CUBIC).astype(np.float32) / 255
+    x -= (0.485, 0.456, 0.406)
+    x /= (0.229, 0.224, 0.225)
+    tensor = np.ascontiguousarray(x.transpose(2, 0, 1)[None])
+    output = model.run(None, {model.get_inputs()[0].name: tensor})[0].squeeze()
+    if not np.isfinite(output).all():
+        raise Review("The model returned invalid values.")
+    return cv.resize(output, (image.shape[1], image.shape[0]), interpolation=cv.INTER_LINEAR)
+
+
+def segmentation(image, path):
+    model = session(path)
+
+    def matte(view):
+        logits = predict(model, view, (1024, 1024))
+        return 1 / (1 + np.exp(-np.clip(logits, -40, 40)))
+
+    a = matte(image)
+    b = matte(image[:, ::-1])[:, ::-1]
+    conflict = (a >= 0.5) != (b >= 0.5)
+    # Favor preserving a strand of hair over erasing it in the second pass.
+    alpha = 0.7 * np.maximum(a, b) + 0.15 * (a + b)
+    return alpha, conflict
+
+
+def face_boxes(rgb, path):
+    boxes, scores = [], []
+    h, w = rgb.shape[:2]
+    detector = cv.FaceDetectorYN.create(str(path), "", (320, 320), 0.82, 0.3)
+    for limit in (1536, 448) if max(w, h) > 640 else (640,):
+        image = fit(rgb, limit)
+        sh, sw = image.shape[:2]
+        detector.setInputSize((sw, sh))
+        _, rows = detector.detect(cv.cvtColor(image, cv.COLOR_RGB2BGR))
+        if rows is None:
+            continue
+        for row in rows:
+            box = np.rint(row[:4] * [w / sw, h / sh, w / sw, h / sh]).astype(int)
+            boxes.append(box.tolist())
+            scores.append(float(row[-1]))
+    keep = cv.dnn.NMSBoxes(boxes, scores, 0.82, 0.35)
+    return [boxes[i] for i in keep]
+
+
+def face_core(box, shape):
+    x, y, w, h = box
+    return np.s_[max(0, y + h // 6):min(shape[0], y + 5 * h // 6),
+                 max(0, x + w // 6):min(shape[1], x + 5 * w // 6)]
+
+
+def refine(image, alpha):
+    # Guided filtering only in the uncertain band; leave solid interiors untouched.
+    y = gray(image) / 255
+    mean = cv.boxFilter(y, -1, (7, 7))
+    base = cv.boxFilter(alpha, -1, (7, 7))
+    var = cv.boxFilter(y * y, -1, (7, 7)) - mean * mean
+    cov = cv.boxFilter(y * alpha, -1, (7, 7)) - mean * base
+    slope = cov / (var + 0.0025)
+    edge = cv.boxFilter(slope, -1, (7, 7)) * y
+    edge += cv.boxFilter(base - slope * mean, -1, (7, 7))
+    mix = 4 * alpha * (1 - alpha)
+    return smooth(0.015, 0.94, alpha + mix * 0.55 * (edge - alpha))
+
+
+def relative_depth(z, alpha):
+    fg, bg = alpha > 0.95, alpha < 0.05
+    if fg.mean() < 0.005 or bg.mean() < 0.015:
+        raise Review("No distinct foreground and background. Provide a full-size subject mask.")
+    near = np.percentile(z[fg], 20)
+    far = np.percentile(z[bg], 10)
+    if near - far < 1e-5:
+        return np.full_like(z, 0.5)
+    return np.clip((float(near) - z) / float(near - far), 0, 1)
+
+
+def select(rgb, directory, manual=None):
+    image = fit(rgb, 1680)
+    h, w = image.shape[:2]
+    faces = face_boxes(rgb, directory / "faces.onnx")
+    scale = min(518 / min(w, h), 868 / max(w, h))
+    size = tuple(14 * round(n * scale / 14) for n in (w, h))
+    z = predict(session(directory / "depth.onnx"), image, size)
+    mask, disagreement = manual, 0
+    if mask is None:
+        alpha, conflict = segmentation(image, directory / "subject.onnx")
+        # Protect nearer objects even if only one segmentation included them.
+        protect = smooth(0.19, 0.0, blur(relative_depth(z, alpha), 1.25))
+        disagreement = np.sum(conflict & (protect < 0.98)) / np.sum(alpha >= 0.5)
+        alpha = np.maximum(refine(image, alpha), protect)
+        mask = cv.resize(byte(255 * alpha), (rgb.shape[1], rgb.shape[0]), interpolation=cv.INTER_LINEAR)
+
+    # Calibrate from the final matte so replaying that exact PNG is identical.
+    final = cv.resize(mask, (w, h), interpolation=cv.INTER_AREA).astype(np.float32) / 255
+    return mask, relative_depth(z, final), faces, disagreement
+
+
+def validate(rgb, mask, faces, disagreement):
+    if disagreement > 0.10 or (mask < 10).mean() < 0.015 or ((mask > 25) & (mask < 230)).mean() > 0.16:
+        raise Review("Ambiguous subject edges. Correct the mask before rendering.")
+    for box in faces:
+        region = face_core(box, mask.shape)
+        face = mask[region]
+        if not face.size or face.mean() < 248 or np.percentile(face, 1) < 220:
+            raise Review("A detected face is not fully protected. Correct the mask.")
+        crop = gray(rgb[region])
+        if (crop >= 251).mean() > 0.12 or (crop <= 4).mean() > 0.35 or crop.std() < 5:
+            raise Review("Too little recorded detail in a face. Use a better-exposed source.")
