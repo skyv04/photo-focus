@@ -14,22 +14,24 @@ Photos stay on your device and the original is never overwritten.
 
 ## Setup
 
-[macOS](#macos) | [Linux](#linux) | [Android (Termux)](#android-termux) | [Windows](#windows) | [Copilot CLI](#copilot-cli) | [Rescue a missed focus](#rescue-a-missed-focus)
+[macOS](#macos) | [Linux](#linux) | [Android (Termux)](#android-termux) | [Windows](#windows) | [GPU](#use-the-gpu) | [Update](#update) | [Copilot CLI](#copilot-cli) | [Rescue a missed focus](#rescue-a-missed-focus)
 
 On Android, start with [Debian in Termux](#android-termux) below. On desktop,
-install **Python 3.12** and extract the [latest ZIP](https://github.com/skyv04/photo-focus/releases/latest)
-or clone this repository. Run commands from the folder containing `skills/`.
-Keep the whole folder, not just `SKILL.md`.
+install **Python 3.12** and clone this repository or extract the
+[latest ZIP](https://github.com/skyv04/photo-focus/releases/latest). ZIP v1.0.1
+does not contain the rescue command yet. Run commands from the folder
+containing `skills/`. Keep the whole folder, not just `SKILL.md`.
 
 Run the setup block for your platform once. It downloads the Python packages
 and about 473 MiB of models. To edit, replace the example photo path with
-the full path to your photo. If you installed an earlier version, repeat the
-last setup command (`models.py --fetch`) to add the model for missed focus.
+the full path to your photo.
 
 ### macOS
 
-**Tested on Apple silicon.** Use Terminal on macOS 14 or later with native
-arm64 Python. The pinned PyTorch version does not provide an Intel Mac build.
+**Tested on Apple silicon**, except for the new
+[rescue command](#rescue-a-missed-focus). Use Terminal on macOS 14 or later with
+native arm64 Python. The pinned PyTorch version does not provide an Intel Mac
+build. Restoration [uses the GPU](#use-the-gpu) without further setup.
 
 **One-time setup**
 
@@ -50,7 +52,8 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 
 **Not yet tested on desktop Linux.** The pinned packages have builds for x86-64 and
 ARM64 with glibc 2.28 or later. Use Bash and make sure Python's `venv` module
-is installed. Restoration runs on the CPU.
+is installed. Restoration uses an NVIDIA GPU without further setup. Other GPUs
+need [one more package](#use-the-gpu).
 
 **One-time setup**
 
@@ -153,8 +156,9 @@ is unknown.
 ### Windows
 
 **Not yet tested on Windows.** Use **PowerShell** with x64 Python 3.12 and
-the `py` launcher. Restoration runs on the CPU. You do not need to activate
-the environment or change PowerShell's execution policy.
+the `py` launcher. You do not need to activate the environment or change
+PowerShell's execution policy. Restoration runs on the CPU unless you
+[add GPU support](#use-the-gpu).
 
 **One-time setup**
 
@@ -169,6 +173,65 @@ $PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"
 
 ```powershell
 & "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" .\skills\photo-focus\scripts\focus.py "$HOME\Pictures\group.jpg"
+```
+
+### Use the GPU
+
+The restoration networks of both commands can run on a GPU. That matters most
+for the [rescue](#rescue-a-missed-focus), which runs its network many times.
+
+| Platform | Without a flag | With `--vulkan` |
+| --- | --- | --- |
+| macOS | Apple GPU (Metal) | Not needed |
+| Linux | NVIDIA GPU (CUDA) with a current driver, otherwise CPU | AMD, Intel or NVIDIA GPU |
+| Windows | CPU | AMD, Intel or NVIDIA GPU |
+| Debian in Termux | CPU | [Adreno GPU](#android-termux) |
+
+On Linux and Windows, `--vulkan` needs one more package in the same
+environment, and a graphics driver with Vulkan support. The Termux setup
+already includes the package.
+
+**Linux**
+
+```bash
+"$HOME/.cache/photo-focus/venv-v1/bin/python" -m pip install --only-binary=:all: -r skills/photo-focus/requirements-vulkan.txt
+```
+
+**Windows (PowerShell)**
+
+```powershell
+& "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" -m pip install --only-binary=:all: -r .\skills\photo-focus\requirements-vulkan.txt
+```
+
+Then add `--vulkan` before the photo path.
+
+When restoration starts, a line such as `USRNet: Metal on Apple M2.` or
+`Restormer: CPU.` tells you where it runs. For every photo, the GPU first has to
+give the same result as the CPU for a small test pattern. If Metal or CUDA fails
+this test or runs out of memory, the CPU takes over and the command says so.
+`--vulkan` stops with an error instead. Depth, face detection, segmentation and
+compositing always use the CPU.
+
+Tested so far: `--vulkan` on an Adreno GPU, and v1.0.1 of `focus.py` with Metal
+on Apple silicon. The other combinations are new.
+
+### Update
+
+In a cloned folder, get the new version and the model for missed focus. The
+packages from `requirements.txt` have not changed since v1.0.1.
+
+**macOS or Linux** (including Debian in Termux)
+
+```sh
+git pull
+"$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/models.py --fetch
+```
+
+**Windows (PowerShell)**
+
+```powershell
+git pull
+& "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" .\skills\photo-focus\scripts\models.py --fetch
 ```
 
 ## Rescue a missed focus
@@ -270,8 +333,8 @@ well it works with other cameras and lenses is still open.
 
 **Time and memory.** On an Android phone with `--vulkan`, a photo took 1 to 8
 minutes. Without it, expect about five times as long. Keep about 3 GB of
-memory free. On desktop computers, including Macs, it runs on the CPU and is
-not yet tested.
+memory free. On desktop computers, including Macs, the command is not yet
+tested. If a photo takes long there, [use the GPU](#use-the-gpu).
 
 `REVIEW` means the photo was refused and gives the reason. This happens with
 camera shake, movement, blur added in an editor, or a face that is only
@@ -301,7 +364,7 @@ quoted photo paths. For more control, add an option before the photo path:
 - `--review-dir "PRIVATE_FOLDER"` saves a full-size mask and side-by-side proof for an edit.
 - `--mask "MASK.png"` uses a corrected mask for **one** original photo.
 - `--low-memory` skips automatic segmentation and limits restoration memory. [Draft a mask or use a reviewed one](#android-termux).
-- `--vulkan` uses NCNN for foreground restoration with the Termux dependencies.
+- `--vulkan` runs restoration on a [Vulkan GPU](#use-the-gpu).
 
 These options are for `focus.py`. [`refocus.py`](#rescue-a-missed-focus) needs
 no mask, and its `--low-memory` only limits the depth model.
@@ -346,11 +409,11 @@ curves adapt to the scene; the renderer checks face detail, background
 softness, clipping and export dimensions before writing.
 
 Use the same original, mask, pinned versions and hardware for repeatable
-results. Apple silicon uses Metal for restoration when available; other hosts
-default to CPU. `--low-memory` and `--vulkan` use smaller restoration tiles
-of at most 256 pixels per side. Floating-point results can vary across
-devices. Automatic masks are estimates, not hand-traced outlines. Severe
-defocus or clipping can destroy detail that neither command can recover.
+results. In `focus.py`, `--low-memory` and `--vulkan` use smaller restoration
+tiles of at most 256 pixels per side. Floating-point results can vary slightly
+across devices, but a GPU is only used if it [agrees with the CPU](#use-the-gpu).
+Automatic masks are estimates, not hand-traced outlines. Severe defocus or
+clipping can destroy detail that neither command can recover.
 
 ## License and model sources
 

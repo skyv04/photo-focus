@@ -5,22 +5,24 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from device import Network
 from optics import Review, blur, byte, fit, gray, smooth
 from subject import face_core
 
 
-class Restormer:
+class Restormer(Network):
     """Inference for the single-image, with-bias Restormer checkpoint."""
 
-    def __init__(self, path):
+    SAMPLE = (64, 64, 3)
+    precision = {"mps": torch.float16}
+
+    def __init__(self, path, device="cpu"):
         torch.set_num_threads(4)
         torch.use_deterministic_algorithms(True)
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
-        self.dtype = torch.float16 if self.device == "mps" else torch.float32
-        if self.device == "mps":
+        self.device = device
+        if device == "mps":
             torch.mps.set_per_process_memory_fraction(0.42)
-        params = torch.load(path, map_location="cpu", weights_only=True)["params"]
-        self.weights = {k: v.to(self.device, self.dtype) for k, v in params.items()}
+        self.weights = torch.load(path, map_location="cpu", weights_only=True)["params"]
 
     def conv(self, x, name):
         kernel = self.weights[name + ".weight"]
@@ -72,8 +74,8 @@ class Restormer:
 
     @torch.inference_mode()
     def predict(self, source):
-        x = torch.from_numpy(source).movedim(-1, 0)[None].to(self.device, self.dtype)
-        return self.network(x)[0].movedim(0, -1).float().cpu().numpy()
+        x = torch.from_numpy(source).movedim(-1, 0)[None]
+        return self.infer(x)[0].movedim(0, -1).numpy()
 
     def residual(self, patch, size, flip=False):
         source = patch[:, ::-1] if flip else patch
@@ -286,7 +288,7 @@ def detail_shift(graded, guard, strength, pull):
     return bump
 
 
-def foreground(rgb, mask, faces, table, model_path, restorer=Restormer, compact=False, preview=False):
+def foreground(rgb, mask, faces, table, model_path, restorer, compact=False, preview=False):
     strength, face_amounts, review_only = focus_map(rgb, mask, faces)
     if review_only and not preview:
         raise Review("A face lacks reliable fine detail. Use --review-dir for a private comparison only.")

@@ -7,6 +7,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from device import Network
 from optics import Review
 
 
@@ -216,10 +217,13 @@ class Sparks:
         return found
 
 
-class USRNet:
+class USRNet(Network):
     """The image-cleaning network of USRNet (Zhang, Van Gool, Timofte). It was not trained on faces in particular."""
 
-    def __init__(self, path):
+    SAMPLE = (4, 64, 64)
+
+    def __init__(self, path, device="cpu"):
+        self.device = device
         weights = torch.load(path, map_location="cpu", weights_only=True)
         self.steps = [(weights[f"h.mlp.{i}.weight"][:, :, 0, 0], weights[f"h.mlp.{i}.bias"]) for i in (0, 2, 4)]
         self.weights = {k[2:]: v for k, v in weights.items() if k.startswith("p.")}
@@ -276,11 +280,10 @@ class USRNet:
 
     @torch.inference_mode()
     def predict(self, planes):
-        x = tensor(planes)[None].to(memory_format=torch.channels_last)
-        return self.network(x)[0].numpy()
-
-    def release(self):
-        """Give back working memory that only the GPU version keeps."""
+        x = tensor(planes)[None]
+        if self.device == "cpu":
+            x = x.to(memory_format=torch.channels_last)  # Faster there.
+        return self.infer(x)[0].numpy()
 
     def __call__(self, image, level):
         h, w = image.shape[-2:]

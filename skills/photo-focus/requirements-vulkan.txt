@@ -1,0 +1,2 @@
+# Optional: lets --vulkan use a GPU from AMD, Intel, NVIDIA or Qualcomm.
+ncnn==1.0.20261020

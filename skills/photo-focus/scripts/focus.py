@@ -15,6 +15,7 @@ import pillow_heif
 import torch
 from PIL import Image, ImageCms, ImageOps
 
+import device
 import models
 import optics
 import restore
@@ -222,7 +223,8 @@ def render(path, args):
 
 
 def setup(parser, args, names, network):
-    """Check the pinned setup. Return the restoration network, or its GPU version."""
+    """Check the pinned setup. Return a loader for the restoration network."""
+    vulkan = None
     cv.setNumThreads(1)
     cv.ocl.setUseOpenCL(False)
     pillow_heif.register_heif_opener()
@@ -231,12 +233,12 @@ def setup(parser, args, names, network):
         models.verify(args.models, names)
         if args.vulkan:
             import vulkan_restore
-            network = vulkan_restore.backend(network)
+            vulkan = vulkan_restore.backend(network)
     except ImportError as exc:
-        parser.exit(1, f"Vulkan needs the pinned Termux environment: {exc}\n")
+        parser.exit(1, f"Vulkan needs the package from requirements-vulkan.txt: {exc}\n")
     except (OSError, ValueError, RuntimeError) as exc:
         parser.exit(1, f"Setup failed: {exc}\n")
-    return network
+    return device.Loader(network, vulkan)
 
 
 def each(photos, edit):

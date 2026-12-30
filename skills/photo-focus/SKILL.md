@@ -63,6 +63,27 @@ py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
 & $PY "$ROOT\scripts\models.py" --fetch
 ```
 
+### GPU
+
+macOS uses Metal and Linux uses an NVIDIA GPU without a flag. On Windows, and on
+Linux with another GPU, both commands run on the CPU unless you add `--vulkan`.
+That flag needs one more package. Install it into the same environment, only
+when package downloads are permitted:
+
+```sh
+"$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements-vulkan.txt"
+```
+
+```powershell
+& $PY -m pip install --only-binary=:all: -r "$ROOT\requirements-vulkan.txt"
+```
+
+A line such as `USRNet: Metal on Apple M2.` or `Restormer: CPU.` says where
+restoration runs. If the command reports that the CPU took over, the result is
+still valid but takes longer. If a command with `--vulkan` ends with a Vulkan
+error, run it again without the flag. Tell the user in both cases. On a phone,
+follow the Termux steps below instead and do not retry automatically.
+
 ### Edit
 
 Pass one or more absolute paths to originals. Do not include past edits,
@@ -133,6 +154,9 @@ Add `--vulkan` if Debian sees a hardware Vulkan device.
 ```powershell
 & $PY "$ROOT\scripts\refocus.py" --review-dir "$HOME\.cache\photo-focus\review" "C:\Photos\portrait.jpg"
 ```
+
+On Windows, and on Linux without an NVIDIA GPU, add `--vulkan` if it is
+[set up](#gpu). On the CPU a photo can take many minutes. Let it finish.
 
 If it reports a missing model, run `models.py --fetch` once, when downloads
 are permitted.

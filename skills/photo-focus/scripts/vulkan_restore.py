@@ -15,17 +15,17 @@ from restore import Restormer
 def backend(network):
     """The GPU version of a restoration network, bound to a hardware device."""
     if getattr(ncnn, "__version__", None) != "1.0.20261020" or not hasattr(ncnn, "get_gpu_count"):
-        raise ValueError("Use the pinned Vulkan build of ncnn from requirements-termux.txt.")
-    for index in range(ncnn.get_gpu_count()):
-        if ncnn.get_gpu_info(index).type() in (0, 1):  # Discrete or integrated, never a software device.
-            return partial({Restormer: VulkanRestormer, USRNet: VulkanUSRNet}[network], index=index)
-    raise ValueError("No hardware Vulkan GPU found. Check the Vulkan driver or omit --vulkan.")
+        raise ValueError("Use the pinned Vulkan build of ncnn from requirements-vulkan.txt.")
+    index = ncnn.get_default_gpu_index()  # Prefers a discrete GPU to an integrated one.
+    if index < 0 or ncnn.get_gpu_info(index).type() not in (0, 1):  # Never a software device.
+        raise ValueError("No hardware Vulkan GPU found. Check the Vulkan driver or omit --vulkan.")
+    return partial({Restormer: VulkanRestormer, USRNet: VulkanUSRNet}[network], index=index)
 
 
 class Graph:
     """Build NCNN's layer list in memory and run it on one Vulkan device."""
 
-    def compile(self, index, winograd=False, on_cpu=()):
+    def compile(self, winograd=False, on_cpu=()):
         self.lines = []
         self.blobs = 0
         self.data = io.BytesIO()
@@ -36,7 +36,7 @@ class Graph:
         self.net = net = ncnn.Net()
         net.opt.num_threads = 2
         net.opt.use_vulkan_compute = True
-        net.set_vulkan_device(index)
+        net.set_vulkan_device(self.index)
         # The default device pool would retain the tile workspace throughout
         # full-resolution grading. Keep its lifetime tied to this model instead.
         device = net.vulkan_device()
@@ -83,15 +83,20 @@ class Graph:
                 raise RuntimeError("Vulkan restoration failed. No valid patch returned.")
             return result.numpy().copy()
 
+    def title(self):
+        return f"Vulkan on {ncnn.get_gpu_info(self.index).device_name()}"
+
 
 class VulkanRestormer(Graph, Restormer):
     """The same encoder, skips and decoder as the PyTorch Restormer."""
 
     def __init__(self, path, index):
+        self.index = index
         self.weights = torch.load(path, map_location="cpu", weights_only=True, mmap=True)["params"]
-        self.compile(index, on_cpu=("MatMul",))
-        print(f"Restormer: Vulkan on {ncnn.get_gpu_info(index).device_name()}, CPU attention products.",
-              flush=True)
+        self.compile(on_cpu=("MatMul",))
+
+    def title(self):
+        return super().title() + ", CPU attention products"
 
     def conv(self, x, name):
         kernel = self.weights[name + ".weight"]
@@ -170,8 +175,7 @@ class VulkanUSRNet(Graph, USRNet):
     def build(self):
         # The GPU does the heavy work; more CPU threads only compete with its driver.
         torch.set_num_threads(2)
-        self.compile(self.index, winograd=True)
-        print(f"USRNet: Vulkan on {ncnn.get_gpu_info(self.index).device_name()}.", flush=True)
+        self.compile(winograd=True)
 
     def write(self, weight):
         self.data.write(bytes(4))  # NCNN convolution weight tag: float32.
