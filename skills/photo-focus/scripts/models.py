@@ -1,4 +1,4 @@
-"""Explicit, photo-independent setup. The renderer only calls verify()."""
+"""Explicit, photo-independent setup. The renderers only call verify()."""
 
 import argparse
 import hashlib
@@ -35,7 +35,14 @@ MODELS = {
         104700429,
         "7dce451f33f8f5e0faf7c4e3996e5dcc1bd425ecd1ada99b0f9750e490fd4c9e",
     ),
+    "usrnet.pth": (
+        "https://github.com/cszn/KAIR/releases/download/v1.0/usrnet.pth",
+        68073829,
+        "2b8c32777fc56bde7fe81f47e60b83c109606c8559aaaafecf306a2108a2082b",
+    ),
 }
+FOCUS = ("subject.onnx", "depth.onnx", "faces.onnx", "defocus.pth")
+REFOCUS = ("depth.onnx", "faces.onnx", "usrnet.pth")
 
 
 def check_file(path, name):
@@ -47,8 +54,8 @@ def check_file(path, name):
             raise ValueError(f"Checksum mismatch for {name}; not loading it.")
 
 
-def verify(directory):
-    for name in MODELS:
+def verify(directory, names=tuple(MODELS)):
+    for name in names:
         check_file(directory / name, name)
 
 
@@ -90,4 +97,4 @@ if __name__ == "__main__":
         verify(args.models)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Setup failed: {exc}\n")
-    print("All four local models verified.")
+    print("All local models verified.")

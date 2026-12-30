@@ -86,6 +86,14 @@ def refine(image, alpha):
     return smooth(0.015, 0.94, alpha + mix * 0.55 * (edge - alpha))
 
 
+def depth_map(image, path, low_memory=False):
+    """Larger values are nearer. The scale is arbitrary."""
+    h, w = image.shape[:2]
+    scale = min(518 / min(w, h), 868 / max(w, h))
+    size = tuple(14 * round(n * scale / 14) for n in (w, h))
+    return predict(session(path, low_memory), image, size)
+
+
 def relative_depth(z, alpha):
     fg, bg = alpha > 0.95, alpha < 0.05
     if fg.mean() < 0.005 or bg.mean() < 0.015:
@@ -125,9 +133,7 @@ def select(rgb, directory, manual=None, low_memory=False):
     image = fit(rgb, 1680)
     h, w = image.shape[:2]
     faces = face_boxes(rgb, directory / "faces.onnx")
-    scale = min(518 / min(w, h), 868 / max(w, h))
-    size = tuple(14 * round(n * scale / 14) for n in (w, h))
-    z = predict(session(directory / "depth.onnx", low_memory), image, size)
+    z = depth_map(image, directory / "depth.onnx", low_memory)
     mask, disagreement = manual, 0
     if mask is None:
         if low_memory:

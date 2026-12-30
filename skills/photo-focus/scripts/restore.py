@@ -111,7 +111,7 @@ def focus_map(rgb, mask, faces):
         signal = np.mean((mid_band - blur(crop, 2.7)) ** 2)
         texture = np.mean((mid_band - blur(crop, 0.65)) ** 2)
         if signal < 1.0 or (signal < 2.25 and texture < 0.20 * signal):
-            raise Review("A face is too defocused to restore reliably.")
+            raise Review("A face is too blurred to restore reliably. If the camera missed focus, try refocus.py.")
         # Below one gray level RMS, native sensor noise can look sharper than the face.
         if texture < 1.0 and texture < 0.20 * signal:
             review_only = True

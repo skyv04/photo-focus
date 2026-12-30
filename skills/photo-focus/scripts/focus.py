@@ -118,6 +118,19 @@ def save_new(path, data):
     return target
 
 
+def export(path, rgb):
+    """PNG stays lossless. Everything else becomes JPEG."""
+    suffix = path.suffix if path.suffix.lower() in {".jpg", ".jpeg", ".png"} else ".jpg"
+    return suffix, encode(rgb, png=suffix.lower() == ".png")
+
+
+def decode(encoded, shape):
+    with Image.open(io.BytesIO(encoded)) as final:
+        if final.size != shape[:2][::-1] or final.info.get("icc_profile") != PROFILE:
+            raise Review("Export dimensions or color profile changed.")
+        return np.asarray(final)
+
+
 def detail(y, region=None):
     band = blur(y, 0.8) - blur(y, 2.7)
     count = y.size if region is None else cv.countNonZero(region)
@@ -127,10 +140,7 @@ def detail(y, region=None):
 
 
 def quality(rgb, table, encoded, mask, faces, face_amounts):
-    with Image.open(io.BytesIO(encoded)) as final:
-        if final.size != rgb.shape[:2][::-1] or final.info.get("icc_profile") != PROFILE:
-            raise Review("Export dimensions or color profile changed.")
-        decoded = np.asarray(final)
+    decoded = decode(encoded, rgb.shape)
     # Use the exposure-only image as the baseline so grading cannot masquerade as focus.
     before, after = gray(cv.LUT(rgb, table)), gray(decoded)
     kernel = np.ones((11, 11), np.uint8)
@@ -155,7 +165,7 @@ def quality(rgb, table, encoded, mask, faces, face_amounts):
             baseline = detail(optics.fit(before[region], 100))
             restored = detail(optics.fit(after[region], 100))
             if restored < 1.07 * max(source, baseline):
-                raise Review("No reliable improvement at face scale. Try a sharper original.")
+                raise Review("No reliable improvement at face scale. If the camera missed focus, try refocus.py.")
     return decoded, f"faces {len(faces)}, foreground {fg[0]:.2f}->{fg[1]:.2f}, background {bg[0]:.2f}->{bg[1]:.2f}"
 
 
@@ -199,8 +209,7 @@ def render(path, args):
         compact=args.low_memory or args.vulkan, preview=bool(args.review_dir))
     background = optics.background(rgb, mask, depth, room)
     result = optics.composite(foreground, background, mask)
-    suffix = path.suffix if path.suffix.lower() in {".jpg", ".jpeg", ".png"} else ".jpg"
-    data = encode(result, png=suffix.lower() == ".png")
+    suffix, data = export(path, result)
     del result, background, foreground
     decoded, report = quality(rgb, near, data, mask, faces, amounts)
     if args.review_dir:
@@ -210,6 +219,42 @@ def render(path, args):
         raise Review("A face lacks reliable fine detail. The comparison is a preview only.")
     saved = save_new(path.with_name(path.stem + "_v2" + suffix), data)
     print(f"Saved: {saved} ({report})", flush=True)
+
+
+def setup(parser, args, names, network):
+    """Check the pinned setup. Return the restoration network, or its GPU version."""
+    cv.setNumThreads(1)
+    cv.ocl.setUseOpenCL(False)
+    pillow_heif.register_heif_opener()
+    try:
+        check_runtime()
+        models.verify(args.models, names)
+        if args.vulkan:
+            import vulkan_restore
+            network = vulkan_restore.backend(network)
+    except ImportError as exc:
+        parser.exit(1, f"Vulkan needs the pinned Termux environment: {exc}\n")
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.exit(1, f"Setup failed: {exc}\n")
+    return network
+
+
+def each(photos, edit):
+    """Edit one photo after another. Return the exit status."""
+    status = 0
+    for path in photos:
+        try:
+            edit(path)
+        except Review as exc:
+            print(f"REVIEW {path}: {exc} No final written.", file=sys.stderr)
+            status = status or 2
+        except MemoryError:
+            print(f"ERROR {path}: Not enough memory to edit this photo. No final written.", file=sys.stderr)
+            status = 1
+        except (OSError, ValueError, RuntimeError, ImageCms.PyCMSError, cv.error) as exc:
+            print(f"ERROR {path}: {exc}", file=sys.stderr)
+            status = 1
+    return status
 
 
 def main():
@@ -227,34 +272,8 @@ def main():
         parser.error("A custom mask applies to exactly one photo.")
     if args.low_memory and not (args.mask or args.review_dir):
         parser.error("Use --low-memory with --review-dir for a draft or --mask for an edit.")
-    cv.setNumThreads(1)
-    cv.ocl.setUseOpenCL(False)
-    pillow_heif.register_heif_opener()
-    try:
-        check_runtime()
-        models.verify(args.models)
-        args.restorer = restore.Restormer
-        if args.vulkan:
-            import vulkan_restore
-            args.restorer = vulkan_restore.backend()
-    except ImportError as exc:
-        parser.exit(1, f"Vulkan needs the pinned Termux environment: {exc}\n")
-    except (OSError, ValueError, RuntimeError) as exc:
-        parser.exit(1, f"Setup failed: {exc}\n")
-    status = 0
-    for path in args.photos:
-        try:
-            render(path, args)
-        except Review as exc:
-            print(f"REVIEW {path}: {exc} No final written.", file=sys.stderr)
-            status = status or 2
-        except MemoryError:
-            print(f"ERROR {path}: Not enough memory to edit this photo. No final written.", file=sys.stderr)
-            status = 1
-        except (OSError, ValueError, RuntimeError, ImageCms.PyCMSError, cv.error) as exc:
-            print(f"ERROR {path}: {exc}", file=sys.stderr)
-            status = 1
-    return status
+    args.restorer = setup(parser, args, models.FOCUS, restore.Restormer)
+    return each(args.photos, lambda path: render(path, args))
 
 
 if __name__ == "__main__":
