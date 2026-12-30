@@ -169,6 +169,11 @@ $PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"
 & $PY .\skills\photo-focus\scripts\models.py --fetch
 ```
 
+PyTorch and ONNX Runtime need Microsoft's C++ runtime, which many PCs already
+have. If a command ends with `DLL load failed`, install the latest x64
+[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+and try again.
+
 **Edit a photo**
 
 ```powershell

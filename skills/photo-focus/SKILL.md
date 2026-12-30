@@ -63,6 +63,9 @@ py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
 & $PY "$ROOT\scripts\models.py" --fetch
 ```
 
+If a command ends with `DLL load failed`, the PC lacks a current Microsoft
+Visual C++ Redistributable (x64). Ask the user to install it.
+
 ### GPU
 
 macOS uses Metal and Linux uses an NVIDIA GPU without a flag. On Windows, and on
