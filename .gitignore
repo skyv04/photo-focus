@@ -1,8 +1,11 @@
 *
 !*/
+!/.gitattributes
 !/.gitignore
 !/LICENSE
 !/README.md
+!/photo-focus
+!/photo-focus.cmd
 !/skills/photo-focus/SKILL.md
 !/skills/photo-focus/requirements.txt
 !/skills/photo-focus/requirements-termux.txt

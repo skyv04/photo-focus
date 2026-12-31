@@ -13,7 +13,7 @@ import onnxruntime as ort
 import PIL
 import pillow_heif
 import torch
-from PIL import Image, ImageCms, ImageOps
+from PIL import ExifTags, Image, ImageCms, ImageOps
 
 import device
 import models
@@ -27,6 +27,13 @@ SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 # LittleCMS inserts the current time, which would change otherwise identical files.
 _profile = SRGB.tobytes()
 PROFILE = _profile[:24] + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + _profile[36:]
+# EXIF data that an edit keeps. Location, serial numbers, owner, thumbnail and maker notes stay out.
+CAMERA = "ImageDescription Make Model XResolution YResolution ResolutionUnit DateTime Artist Copyright".split()
+EXPOSURE = """ExposureTime FNumber ExposureProgram ISOSpeedRatings SensitivityType RecommendedExposureIndex ExifVersion
+    DateTimeOriginal DateTimeDigitized OffsetTime OffsetTimeOriginal OffsetTimeDigitized SubsecTime SubsecTimeOriginal
+    SubsecTimeDigitized ShutterSpeedValue ApertureValue BrightnessValue ExposureBiasValue MaxApertureValue
+    SubjectDistance MeteringMode LightSource Flash FocalLength ExposureMode WhiteBalance DigitalZoomRatio
+    FocalLengthIn35mmFilm SceneCaptureType LensSpecification LensMake LensModel""".split()
 
 
 def check_runtime():
@@ -91,13 +98,38 @@ def read_mask(path, shape):
         return np.asarray(image.convert("L"))
 
 
-def encode(rgb, png=False):
+def details(path, shape):
+    """Date, camera and exposure of the source as EXIF data for its edit."""
+    exif = Image.Exif()
+    try:
+        with Image.open(path) as source:
+            found = source.getexif()
+            taken = found.get_ifd(ExifTags.IFD.Exif)
+        for name in CAMERA:
+            value = found.get(ExifTags.Base[name])
+            if value is not None:
+                exif[ExifTags.Base[name]] = value.encode("latin-1") if isinstance(value, str) else value
+        kept = {ExifTags.Base[name]: taken[ExifTags.Base[name]] for name in EXPOSURE if ExifTags.Base[name] in taken}
+        if exif or kept:
+            kept |= {ExifTags.Base.ColorSpace: 1, ExifTags.Base.ExifImageWidth: shape[1],
+                     ExifTags.Base.ExifImageHeight: shape[0]}
+            exif[ExifTags.IFD.Exif] = kept
+        data = exif.tobytes() if exif else b""
+        if len(data) > 65_000:  # More does not fit into a JPEG file.
+            raise ValueError("too long")
+        return data
+    except Exception as exc:  # A finished edit must not fail because of damaged details.
+        print(f"The new photo has no date and camera details: {exc}", flush=True)
+        return b""
+
+
+def encode(rgb, png=False, exif=b""):
     stream = io.BytesIO()
     image = Image.fromarray(rgb)
     if png:
-        image.save(stream, "PNG", icc_profile=PROFILE)
+        image.save(stream, "PNG", icc_profile=PROFILE, exif=exif)
     else:
-        image.save(stream, "JPEG", quality=98, subsampling=0, optimize=True, icc_profile=PROFILE)
+        image.save(stream, "JPEG", quality=98, subsampling=0, optimize=True, icc_profile=PROFILE, exif=exif)
     return stream.getvalue()
 
 
@@ -122,7 +154,7 @@ def save_new(path, data):
 def export(path, rgb):
     """PNG stays lossless. Everything else becomes JPEG."""
     suffix = path.suffix if path.suffix.lower() in {".jpg", ".jpeg", ".png"} else ".jpg"
-    return suffix, encode(rgb, png=suffix.lower() == ".png")
+    return suffix, encode(rgb, suffix.lower() == ".png", details(path, rgb.shape))
 
 
 def decode(encoded, shape):
@@ -166,7 +198,7 @@ def quality(rgb, table, encoded, mask, faces, face_amounts):
             baseline = detail(optics.fit(before[region], 100))
             restored = detail(optics.fit(after[region], 100))
             if restored < 1.07 * max(source, baseline):
-                raise Review("No reliable improvement at face scale. If the camera missed focus, try refocus.py.")
+                raise Review("No reliable improvement at face scale.", "If the camera missed focus, try refocus.py.")
     return decoded, f"faces {len(faces)}, foreground {fg[0]:.2f}->{fg[1]:.2f}, background {bg[0]:.2f}->{bg[1]:.2f}"
 
 
@@ -192,6 +224,7 @@ def proof(rgb, result, faces):
 
 
 def render(path, args):
+    """Save the edited photo. Return its path, a report, and what to check in it."""
     rgb = read_photo(path)
     manual = read_mask(args.mask, rgb.shape) if args.mask else None
     mask, depth, faces, disagreement = subject.select(rgb, args.models, manual, args.low_memory)
@@ -202,7 +235,7 @@ def render(path, args):
         saved = save_new(args.review_dir / f"{path.stem}_mask.png", stream.getvalue())
         print(f"Mask: {saved}", flush=True)
     subject.validate(rgb, mask, faces, disagreement)
-    if args.low_memory and manual is None:
+    if args.low_memory and args.review_dir and manual is None:
         raise Review("Check the depth-based mask, then re-run the original with --mask.")
     near, room = optics.curves(rgb)
     foreground, amounts, review_only = restore.foreground(
@@ -217,9 +250,10 @@ def render(path, args):
         saved = save_new(args.review_dir / f"{path.stem}_review.jpg", proof(rgb, decoded, faces))
         print(f"Comparison: {saved}")
     if review_only:
-        raise Review("A face lacks reliable fine detail. The comparison is a preview only.")
-    saved = save_new(path.with_name(path.stem + "_v2" + suffix), data)
-    print(f"Saved: {saved} ({report})", flush=True)
+        raise Review("A face lacks reliable fine detail.", "The comparison is a preview only.")
+    rough = args.low_memory and manual is None
+    return (save_new(path.with_name(path.stem + "_v2" + suffix), data), report,
+            "Look at hair, hands and edges before using it. The outline is an estimate." if rough else "")
 
 
 def setup(parser, args, names, network):
@@ -242,16 +276,19 @@ def setup(parser, args, names, network):
 
 
 def each(photos, edit):
-    """Edit one photo after another. Return the exit status."""
+    """Edit one photo after another and name the results. Return the exit status."""
     status = 0
     for path in photos:
         try:
-            edit(path)
+            saved, report, check = edit(path)
+            print(f"Saved: {saved}" + f" ({report})" * bool(report), flush=True)
+            if check:
+                print(check, flush=True)
         except Review as exc:
-            print(f"REVIEW {path}: {exc} No final written.", file=sys.stderr)
+            print(f"REVIEW {path}: {exc} No new photo saved.", file=sys.stderr)
             status = status or 2
         except MemoryError:
-            print(f"ERROR {path}: Not enough memory to edit this photo. No final written.", file=sys.stderr)
+            print(f"ERROR {path}: Not enough memory to edit this photo. No new photo saved.", file=sys.stderr)
             status = 1
         except (OSError, ValueError, RuntimeError, ImageCms.PyCMSError, cv.error) as exc:
             print(f"ERROR {path}: {exc}", file=sys.stderr)

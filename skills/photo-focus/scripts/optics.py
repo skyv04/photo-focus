@@ -5,7 +5,36 @@ import numpy as np
 
 
 class Review(ValueError):
-    """Do not deliver an edit without a better selection or source."""
+    """Do not deliver an edit without a better selection or source. advice: which option of a script can help."""
+
+    def __init__(self, cause, advice=""):
+        super().__init__(f"{cause} {advice}".rstrip())
+        self.cause = cause
+
+
+def color_rules(picture, mask, average, softness):
+    """Around every pixel, describe a mask as a linear function of color (guided filter by He, Sun and Tang).
+
+    average is the blur that sets the neighborhood. Edges weaker than softness hardly count.
+    Returns the slopes for red, green and blue, and the offset.
+    """
+    mean, share = average(picture), average(mask)
+    edge = (share > 0.001) & (share < 0.999)  # Everywhere else the mask does not change.
+    spread = np.empty((np.count_nonzero(edge), 3, 3), np.float32)
+    for i in range(3):
+        for j in range(i, 3):
+            product = average(picture[..., i] * picture[..., j]) - mean[..., i] * mean[..., j]
+            spread[:, i, j] = spread[:, j, i] = product[edge]
+        spread[:, i, i] += softness ** 2
+    shared = (average(picture * mask[..., None]) - mean * share[..., None])[edge]
+    rules = np.zeros((*mask.shape, 4), np.float32)
+    rules[edge, :3] = np.linalg.solve(spread, shared[..., None])[..., 0]
+    rules[..., 3] = share - (rules[..., :3] * mean).sum(axis=2)
+    return average(rules)
+
+
+def apply_rules(rules, picture):
+    return (rules[..., :3] * picture).sum(axis=2) + rules[..., 3]
 
 
 def smooth(a, b, x):
@@ -23,6 +52,10 @@ def blur(x, sigma):
 
 def byte(x):
     return np.rint(np.clip(x, 0, 255)).astype(np.uint8)
+
+
+def disk(radius):
+    return cv.getStructuringElement(cv.MORPH_ELLIPSE, (2 * round(radius) + 1,) * 2)
 
 
 def fit(image, limit):

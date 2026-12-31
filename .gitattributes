@@ -1,0 +1,3 @@
+# Each launcher needs the line endings of its shell, whatever Git is set to.
+photo-focus text eol=lf
+*.cmd text eol=crlf

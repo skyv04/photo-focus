@@ -1,0 +1,17 @@
+#!/bin/sh
+# Improve photos on macOS and Linux, including Debian in Termux: photo-focus "photo.jpg"
+script=$0
+while [ -L "$script" ]; do
+  link=$(readlink "$script")
+  case $link in
+    /*) script=$link ;;
+    *) script=$(dirname -- "$script")/$link ;;
+  esac
+done
+root=$(CDPATH= cd -- "$(dirname -- "$script")" && pwd) || exit 1
+python=$HOME/.cache/photo-focus/venv-v1/bin/python
+if [ ! -x "$python" ]; then
+  echo "Photo Focus is not set up yet. Follow the one-time setup in $root/README.md." >&2
+  exit 1
+fi
+exec "$python" "$root/skills/photo-focus/scripts/improve.py" "$@"

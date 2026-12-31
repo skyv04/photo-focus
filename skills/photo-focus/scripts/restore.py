@@ -87,6 +87,13 @@ class Restormer(Network):
         return delta[:, ::-1] if flip else delta
 
 
+def face_bands(rgb, region):
+    """Coarse and fine detail of a face, judged at a common face size, not at the camera's pixel pitch."""
+    crop = fit(gray(rgb[region]), 100)
+    mid = blur(crop, 1.3)
+    return np.mean((mid - blur(crop, 2.7)) ** 2), np.mean((mid - blur(crop, 0.65)) ** 2)
+
+
 def focus_map(rgb, mask, faces):
     y = gray(rgb)
     h, w = y.shape
@@ -107,13 +114,9 @@ def focus_map(rgb, mask, faces):
     for box in faces:
         region = face_core(box, mask.shape)
         low, high = broad[region].mean(), fine[region].mean()
-        # Judge lost detail at comparable face size, not at the camera's pixel pitch.
-        crop = fit(gray(rgb[region]), 100)
-        mid_band = blur(crop, 1.3)
-        signal = np.mean((mid_band - blur(crop, 2.7)) ** 2)
-        texture = np.mean((mid_band - blur(crop, 0.65)) ** 2)
+        signal, texture = face_bands(rgb, region)
         if signal < 1.0 or (signal < 2.25 and texture < 0.20 * signal):
-            raise Review("A face is too blurred to restore reliably. If the camera missed focus, try refocus.py.")
+            raise Review("A face is too blurred to restore reliably.", "If the camera missed focus, try refocus.py.")
         # Below one gray level RMS, native sensor noise can look sharper than the face.
         if texture < 1.0 and texture < 0.20 * signal:
             review_only = True
@@ -291,7 +294,7 @@ def detail_shift(graded, guard, strength, pull):
 def foreground(rgb, mask, faces, table, model_path, restorer, compact=False, preview=False):
     strength, face_amounts, review_only = focus_map(rgb, mask, faces)
     if review_only and not preview:
-        raise Review("A face lacks reliable fine detail. Use --review-dir for a private comparison only.")
+        raise Review("A face lacks reliable fine detail.", "Use --review-dir for a private comparison only.")
     dist = cv.distanceTransform((mask >= 250).astype(np.uint8), cv.DIST_L2, 5)
     guard = smooth(1, max(4, min(20, max(mask.shape) / 336)), dist)
     del dist

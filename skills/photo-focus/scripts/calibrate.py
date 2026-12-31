@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from defocus import Lens, Optics, Tone, fast_size, solve, tensor
-from optics import Review
+from optics import Review, apply_rules, blur, color_rules
 from optics import smooth as ramp
 
 
@@ -106,21 +106,11 @@ def outline(depth, box, width):
 
 
 def align(mask, picture, radius):
-    """Move a rough outline to the edges of a picture, by making it a linear function of color in every
-    neighborhood (guided filter by He, Sun and Tang)."""
-    h, w = mask.shape
+    """Move a rough outline to the edges of a picture."""
     least, most = shrink(mask, radius), grow(mask, radius)
     for sigma in (1.2 * radius, 0.6 * radius):
-        def local(planes):
-            return cv.GaussianBlur(planes, (0, 0), sigma)
-
-        goal = mask.astype(np.float32)
-        mean, share = local(picture), local(goal)
-        pairs = local((picture[..., None] * picture[..., None, :]).reshape(h, w, 9)).reshape(h, w, 3, 3)
-        pairs = pairs - mean[..., None] * mean[..., None, :] + 12 ** 2 * np.eye(3, dtype=np.float32)
-        shared = local(picture * goal[..., None]) - mean * share[..., None]
-        slope = np.linalg.solve(pairs, shared[..., None])[..., 0]
-        mask = (local(slope) * picture).sum(2) + local(share - (slope * mean).sum(2)) > 0.5
+        rules = color_rules(picture, mask.astype(np.float32), lambda x: blur(x, sigma), 12)
+        mask = apply_rules(rules, picture) > 0.5
     return (mask | least) & most
 
 

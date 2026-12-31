@@ -13,10 +13,11 @@ import torch
 import calibrate
 import focus
 import models
+import skin
 from calibrate import LUMA, Gaps, SizeMap, View, align, around, believe, grain, grow, guard, holes, shrink
 from defocus import Lens, Optics, Sparks, Tone, USRNet, solve, tensor
-from optics import Review, byte, fit, gray, smooth
-from subject import depth_map, face_boxes, face_core
+from optics import Review, byte, disk, fit, gray, smooth
+from subject import depth_map, face_boxes, face_core, landmarks
 
 
 RADIUS = 11.4  # Working blur radius in pixels. A finer grid would only hold detail that the lens erased.
@@ -101,8 +102,8 @@ def unexplained(view, blur, outline, photo, again):
 
 
 def recover(view, blur, network, steps=16):
-    """Solve for the sharp picture. Returns it in light without reflections, the lens, the reflections, and
-    the outline of the subject, as it is and as far as it was trusted."""
+    """Solve for the sharp picture. Returns it in light without reflections, crisp and calm, the lens, the
+    reflections, and the outline of the subject, as it is and as far as it was trusted."""
     optics = Optics(blur.lens, blur.radii(view))
     points = [(*view.place(x, y), radius * view.scale) for x, y, radius in blur.points]
     radius, outlines = view.scale * blur.radii.size, [view.sample(blur.subject) > 0.5]
@@ -114,7 +115,7 @@ def recover(view, blur, network, steps=16):
         gaps = holes(view, outlines[0], blur.points, radius)
         outlines[0] &= ~gaps
 
-    def solved(doubt=0, passes=None):
+    def solved(doubt=0, **options):
         if blur.sharp_background:
             # This blur never touched a sharp background, which therefore says nothing about the subject.
             # It also shines through the subject's soft rim.
@@ -123,7 +124,7 @@ def recover(view, blur, network, steps=16):
             trust = believe(view, outlines[-1], blur.nearer, blur.radii, BEYOND)
         sparks = Sparks(points, blur.lens, optics) if points else None
         light = solve(view.light(blur.tone), optics, blur.tone, network, noise=noise, trust=trust / (1 + doubt ** 2),
-                      clipped=view.clipped, sparks=sparks, steps=steps, passes=passes)
+                      clipped=view.clipped, sparks=sparks, steps=steps, **options)
         return light, sparks
 
     # Wherever the model is wrong, ripples start, and those stay. So see in a rough picture where the subject
@@ -134,12 +135,12 @@ def recover(view, blur, network, steps=16):
         # Whatever is wrong beyond the outline also spills into the subject.
         doubt = np.maximum(doubt, unexplained(view, blur, np.ones_like(outlines[0]), photo, again))
         outlines.append(align(outlines[0], rough, radius))
-    light, sparks = solved(doubt / DOUBT)
+    lights, sparks = solved(doubt / DOUBT, calm=radius)
     network.release()
     outline = outlines[-1]
     if blur.sharp_background:
         outline = grow(outline, blur.shift * view.scale) & ~gaps
-    return light, optics, sparks, outline & (view.sample(blur.nearer) < 0.5), outlines[-1]
+    return lights, optics, sparks, outline & (view.sample(blur.nearer) < 0.5), outlines[-1]
 
 
 def pictures(view, blur, optics, light, sparks):
@@ -165,18 +166,12 @@ def clean_colors(shown, sigma):
     return result
 
 
-def disk(radius):
-    return cv.getStructuringElement(cv.MORPH_ELLIPSE, (2 * round(radius) + 1,) * 2)
-
-
-def limit_colors(clean, photo, radius, clipped):
+def limit_colors(clean, photo, radius, glare):
     """Blur only averages colors, so keep close to those that the photo shows within its reach.
 
     Be strict near overexposed areas. The solver has little to go by there and invents colors.
     """
-    reach = disk(radius)
-    near = cv.GaussianBlur(cv.dilate(clipped.astype(np.float32), reach), (0, 0), radius / 3)
-    slack = (20 - 14 * near)[..., None]
+    reach, slack = disk(radius), (20 - 14 * glare)[..., None]
     seen = photo - (photo @ LUMA)[..., None]
     color = clean - (clean @ LUMA)[..., None]
     change = np.clip(color, cv.erode(seen, reach) - slack, cv.dilate(seen, reach) + slack) - color
@@ -264,13 +259,28 @@ def reflect(result, view, dots, weight, tone):
         result[rows, cols] = byte(255 * tone.encode(near.astype(np.float32)).numpy())
 
 
-def compose(rgb, view, blur, light, optics, sparks, outline, trusted):
+def compose(rgb, view, blur, detector, lights, optics, sparks, outline, trusted):
     """Return the finished photo, the working pictures (raw, cleaned, blurred again and photo), and how far
     the photo differs in each place from what the blur explains."""
-    tone, radius, sharp = blur.tone, view.scale * blur.radii.size, optics.crop(light)
-    raw, again, photo = pictures(view, blur, optics, light, sparks)
-    clean = limit_colors(clean_colors(raw, radius / 3), photo, radius, view.clipped.any(2))
-    weight, rims = limits(view, blur, radius), guard(view, blur.points)
+    tone, radius, face = blur.tone, view.scale * blur.radii.size, view.locate(blur.box)
+    glare = cv.GaussianBlur(cv.dilate(view.clipped.any(2).astype(np.float32), disk(radius)), (0, 0), radius / 3)
+
+    def tidy(light):
+        raw, again, photo = pictures(view, blur, optics, light, sparks)
+        return raw, limit_colors(clean_colors(raw, radius / 3), photo, radius, glare), again, photo
+
+    # Judge the blur by the crisp picture. The calm one never explains the photo as well.
+    crisp, calm = lights
+    raw, clean, again, photo = judged = tidy(crisp)
+    wrong = unexplained(view, blur, trusted, photo, again)
+    smoother, smoothest, *_ = tidy(calm)
+    stained = skin.stains(clean, smoothest, photo, glare, radius)
+    bright, color = skin.shares(raw, smoother, face, landmarks(byte(clean), face, detector), outline, stained, radius)
+    clean = skin.mix(clean, smoothest, bright, color)
+    light = calm + optics.place(bright[..., 0]) * (crisp - calm)
+    raw, again, _ = pictures(view, blur, optics, light, sparks)
+
+    sharp, weight, rims = optics.crop(light), limits(view, blur, radius), guard(view, blur.points)
     shown = tone.decode(clean.clip(0, 255) / 255).numpy()
     if blur.sharp_background:
         # Keep light beyond white, which the shown picture lacks.
@@ -287,7 +297,7 @@ def compose(rgb, view, blur, light, optics, sparks, outline, trusted):
         result = merge(rgb, view, weight[..., None] * (clean - again - (1 - rims)[..., None] * (photo - again)))
     if sparks:
         reflect(result, view, sparks.dots(), weight, tone)
-    return result, (raw, clean, again, photo), unexplained(view, blur, trusted, photo, again)
+    return result, judged, wrong
 
 
 def surroundings(box, shape):
@@ -348,7 +358,7 @@ def restore(rgb, box, args, network):
     print(f"Blur: {wide * box[2]:.0f} px wide, {wide:.0%} of the face width. {len(blur.points)} reflections, "
           f"{'sharp' if blur.sharp_background else 'soft'} background.", flush=True)
     view = View(part, blur.region, min(RADIUS / blur.radii.size, np.sqrt(AREA / ((x1 - x0) * (y1 - y0)))))
-    fixed, shown, misfit = compose(part, view, blur, *recover(view, blur, network))
+    fixed, shown, misfit = compose(part, view, blur, args.models / "faces.onnx", *recover(view, blur, network))
     result = rgb.copy()
     result[place] = fixed
     places = [(x + place[1].start, y + place[0].start, across) for x, y, across in spots(view, blur, misfit)]
@@ -368,11 +378,12 @@ def find_face(rgb, args):
         if min(x1 - x0, y1 - y0) >= 48:
             found.append((x0, y0, x1 - x0, y1 - y0))
     if not found:
-        raise Review("No face of at least 48 px found. Mark it with --box X Y WIDTH HEIGHT.")
+        raise Review("No face of at least 48 px found.", "Mark it with --box X Y WIDTH HEIGHT.")
     return max(found, key=lambda box: box[2] * box[3])
 
 
-def render(path, args):
+def render(path, args, ending=None):
+    """Save the refocused photo. Return its path, a report, and what to check in it."""
     rgb = focus.read_photo(path)
     box = find_face(rgb, args)
     network = args.restorer(args.models / "usrnet.pth")
@@ -392,11 +403,10 @@ def render(path, args):
         raise Review("The result shows false colors or ripples.")
     if after < 1.07 * before:
         raise Review("No reliable improvement at face scale.")
-    saved = focus.save_new(path.with_name(path.stem + "_refocus" + "_check" * bool(places) + suffix), data)
-    print(f"Saved: {saved} ({report})", flush=True)
-    if places:
-        print("Look for damage there before using it (x, y, width): "
-              + "; ".join(", ".join(map(str, place)) for place in places), flush=True)
+    ending = ending or "_refocus" + "_check" * bool(places)
+    check = "; ".join(", ".join(map(str, place)) for place in places)
+    return (focus.save_new(path.with_name(path.stem + ending + suffix), data), report,
+            check and f"Zoom in and look for damage before using it, at (x, y, width): {check}")
 
 
 def main():

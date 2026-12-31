@@ -17,6 +17,9 @@ DIM = 0.6
 PATCH = 0.2   # Reach of a reflection's own light around its center, in blur radii.
 STRIP = 1.5e5  # Pixels that the network cleans at once, limited by memory.
 REACH = 64     # Rows that it needs to see beyond them.
+# False patterns are as wide as the blur, so both depend on its radius. They were set at 11.4 pixels.
+CALM = 0.25 / 11.4 ** 2  # Pull between neighboring pixels in the calm picture, for a radius of one pixel.
+STEEP = 6 * 11.4  # Change over one radius, in 8-bit levels, at which it has faded to half. Above are edges.
 # Transforms of different blur sizes run side by side. More threads inside each one hardly help.
 THREADS = 4
 WORKERS = ThreadPoolExecutor(THREADS, initializer=torch.set_num_threads, initargs=(1,))
@@ -303,11 +306,47 @@ class USRNet(Network):
         return tensor(result[:, :h, :w])
 
 
-def solve(light, optics, tone, network, noise=5 / 255, trust=None, clipped=None, sparks=None, steps=16, passes=None):
+def steepness(image, radius):
+    """Change over one blur radius, for an image of 8-bit levels with color last."""
+    image = cv.GaussianBlur(np.ascontiguousarray(image, np.float32), (0, 0), radius / 9.5)
+    across, down = (cv.Sobel(image, cv.CV_32F, *way, scale=radius / 8) for way in ((1, 0), (0, 1)))
+    return np.sqrt((across ** 2 + down ** 2).mean(2))
+
+
+class Ties:
+    """Pull neighboring pixels together, except across the edges of this picture."""
+
+    def __init__(self, picture, radius):
+        self.pull = CALM * radius ** 2
+        image = 255 * picture.clamp(0, 1.2).permute(1, 2, 0).numpy()
+        loose = 1 / (1 + (steepness(image, radius) / STEEP) ** 4)
+        self.across = tensor(np.minimum(loose[:, 1:], loose[:, :-1]))
+        self.down = tensor(np.minimum(loose[1:], loose[:-1]))
+
+    def __call__(self, x):
+        pull = torch.zeros_like(x)
+        step = self.across * (x[..., 1:] - x[..., :-1])
+        pull[..., 1:] += step
+        pull[..., :-1] -= step
+        step = self.down * (x[..., 1:, :] - x[..., :-1, :])
+        pull[..., 1:, :] += step
+        pull[..., :-1, :] -= step
+        return self.pull * pull
+
+    def power(self, size):
+        """Strength at each frequency where there are no edges."""
+        down, across = (torch.cos(2 * np.pi * f) for f in (torch.fft.fftfreq(size[0]), torch.fft.rfftfreq(size[1])))
+        return self.pull * (4 - 2 * down[:, None] - 2 * across)
+
+
+def solve(light, optics, tone, network, noise=5 / 255, trust=None, clipped=None, sparks=None, steps=16, passes=None,
+          calm=None):
     """Alternate between matching the photo through the lens and cleaning the picture.
 
     trust: 0..1 weight of each photo pixel. clipped: overexposed samples. sparks: reflections to
     keep out of the picture. Their light is measured along the way. passes: stop early, for a rough picture.
+    calm: the blur radius, to return a second picture too. A disk erases some patterns completely, so nothing
+    in the photo contradicts false ones. In the second picture, surfaces without edges stay smooth.
     """
     seen = whole = optics.place(light)
     if sparks is not None:
@@ -329,19 +368,20 @@ def solve(light, optics, tone, network, noise=5 / 255, trust=None, clipped=None,
         # The photo says nothing about light that only reached overexposed samples. Assume white.
         unseen = lost & (optics.adjoint((~lost).float()) < 0.02)
 
-    clean = base + gain * seen
-    x = clean.clone()
-    for strength, cleaning in network.schedule(noise)[:passes]:
+    def refine(x, clean, seen, strength, cleaning, ties=None):
         target = seen + optics.forward(base / gain)
-        trusted = weight
+        trusted, power = weight, optics.power + max(strength, 0.01)
         if lost is not None:
             trusted = torch.where(lost & (optics.forward((x - base) / gain) > seen), LOST * weight, weight)
+        if ties is not None:
+            power = power + 0.5 * ties.power(optics.size)
 
         def normal(v):
-            return optics.adjoint(trusted * optics.forward(v / gain)) / gain + strength * v
+            total = optics.adjoint(trusted * optics.forward(v / gain)) / gain + strength * v
+            return total if ties is None else total + ties(v)
 
         def precondition(r):
-            return torch.fft.irfft2(torch.fft.rfft2(r) / (optics.power + max(strength, 0.01)), optics.size)
+            return torch.fft.irfft2(torch.fft.rfft2(r) / power, optics.size)
 
         residual = optics.adjoint(trusted * target) / gain + strength * clean - normal(x)
         step = precondition(residual)
@@ -369,4 +409,23 @@ def solve(light, optics, tone, network, noise=5 / 255, trust=None, clipped=None,
         clean = torch.maximum(clean, base)
         if lost is not None:
             clean = torch.where(unseen, torch.maximum(clean, base + gain), clean)
-    return (clean - base) / gain
+        return x, clean, seen
+
+    turns = network.schedule(noise)[:passes]
+    start = base + gain * seen
+    state = start, start, seen
+    if calm:
+        # The first half places the edges. Both pictures share it.
+        half = len(turns) // 2
+        for turn in turns[:half]:
+            state = refine(*state, *turn)
+        shared, reflected, turns = state, sparks and sparks.light, turns[half:]
+        for turn in turns:
+            state = refine(*state, *turn, Ties(state[1], calm))
+        calmer, state = (state[1] - base) / gain, shared
+        if sparks:
+            sparks.light = reflected
+    for turn in turns:
+        state = refine(*state, *turn)
+    clean = (state[1] - base) / gain
+    return (clean, calmer) if calm else clean
