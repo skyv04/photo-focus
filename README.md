@@ -36,7 +36,7 @@ for it.
 | --- | --- | --- | --- |
 | [Mac](#macos) | Apple chip (M1 or newer), macOS 14 or newer | 0.7 GB | Only the older v1.0.1, without the rescue |
 | [Windows PC](#windows) | 64-bit Intel or AMD processor | 0.7 GB | Not yet |
-| [Linux PC](#linux) | Ubuntu 24.04 to 26.10, Debian 12 or 13, or Fedora | 0.8 GB | Not yet |
+| [Linux PC](#linux) | Ubuntu 24.04 to 26.10, Debian 12 or 13, or Fedora | 0.8 GB | Only the setup and parts of the edit, on an emulated PC |
 | [Android phone](#android-termux) | 64-bit ARM processor, 3 GB of free memory | 0.8 GB, plus Debian | Yes, with an Adreno 840 |
 
 You also need about 2 GB of free storage. Get the code with Git as shown. The ZIP
