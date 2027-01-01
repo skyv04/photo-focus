@@ -3,8 +3,11 @@
 Fix the focus and exposure of a photo with one command:
 
 ```sh
-./photo-focus "photo.jpg"
+photo-focus "photo.jpg"
 ```
+
+[Install](#install) shows how to set it up on a Mac, a Windows or Linux PC or an
+Android phone, and the exact command for each.
 
 It looks at the largest face and picks the method itself:
 
@@ -24,95 +27,206 @@ Photo Focus runs locally as a Copilot skill or a standalone Python tool.
 The same code handles every edit, regardless of the assistant you use.
 Photos stay on your device.
 
-## Setup
+## Install
 
-[macOS](#macos) | [Linux](#linux) | [Android (Termux)](#android-termux) | [Windows](#windows) | [GPU](#use-the-gpu) | [Update](#update) | [Copilot CLI](#copilot-cli) | [Rescue a missed focus](#rescue-a-missed-focus) | [More control](#more-control)
+Pick your device. Each guide starts from zero and ends with the exact command
+for it.
 
-On Android, start with [Debian in Termux](#android-termux) below. On desktop,
-install **Python 3.12** and clone this repository with Git. The
-[latest ZIP](https://github.com/skyv04/photo-focus/releases/latest), v1.0.1, does
-not contain this command and the rescue yet. Run commands from the folder
-containing `skills/`. Keep the whole folder, not just `SKILL.md`.
+| Your device | What you need | Download | Tested |
+| --- | --- | --- | --- |
+| [Mac](#macos) | Apple chip (M1 or newer), macOS 14 or newer | 0.7 GB | Only the older v1.0.1, without the rescue |
+| [Windows PC](#windows) | 64-bit Intel or AMD processor | 0.7 GB | Not yet |
+| [Linux PC](#linux) | Ubuntu 24.04 to 26.10, Debian 12 or 13, or Fedora | 0.8 GB | Not yet |
+| [Android phone](#android-termux) | 64-bit ARM processor, 3 GB of free memory | 0.8 GB, plus Debian | Yes, with an Adreno 840 |
 
-Run the setup block for your platform once. It downloads the Python packages
-and about 473 MiB of models. To improve a photo, replace the example path
-with the full path to yours, or list several.
+You also need about 2 GB of free storage. Get the code with Git as shown. The ZIP
+on the Releases page is v1.0.1, without this command and the rescue.
+
+More: [Use the GPU](#use-the-gpu) | [Shorter command](#shorter-command) | [Update](#update) | [If something goes wrong](#if-something-goes-wrong) | [Copilot CLI](#copilot-cli) | [More control](#more-control)
 
 ### macOS
 
-**Tested on Apple silicon with v1.0.1.** The command `photo-focus` and the
-[rescue](#rescue-a-missed-focus) are newer and not tested there yet. Use Terminal
-on macOS 14 or later with native arm64 Python. The pinned PyTorch version does
-not provide an Intel Mac build. The [GPU](#use-the-gpu) needs no further setup.
+Open **Terminal** and copy each block into it as a whole. On macOS 14, read the
+[note below](#macos-14) first.
 
-**One-time setup**
+**1. Install Git and Python** with Homebrew. If you do not have it yet, first install
+it from [brew.sh](https://brew.sh) and follow the "Next steps" that it prints.
 
 ```sh
-python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
-PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
-"$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements.txt
-"$PY" skills/photo-focus/scripts/models.py --fetch
+brew install git python@3.12
 ```
 
-**Improve a photo**
+**2. Download Photo Focus** into your home folder:
 
 ```sh
-./photo-focus "$HOME/Pictures/group.jpg"
+cd ~ && git clone https://github.com/skyv04/photo-focus
+```
+
+**3. One-time setup.** It worked if the last line is `All local models verified.`
+
+```sh
+cd ~/photo-focus
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements.txt &&
+  "$PY" skills/photo-focus/scripts/models.py --fetch
+```
+
+**4. Improve a photo.** This works from any folder:
+
+```sh
+~/photo-focus/photo-focus "$HOME/Pictures/group.jpg"
+```
+
+Instead of typing the path, you can drag the photo from Finder into the Terminal
+window. If macOS asks whether Terminal may open the folder, allow it.
+
+#### macOS 14
+
+Homebrew has no ready-made packages for macOS 14, so three steps differ:
+
+- **Step 1:** Install Python 3.14 from [python.org](https://www.python.org/downloads/macos/).
+  Then open the folder Python 3.14 in Applications and double-click
+  `Install Certificates.command`.
+- **Step 2:** macOS offers to install Git. Accept, wait until it is done and repeat
+  the step.
+- **Step 3:** Write `python3.14` instead of `python3.12`.
+
+### Windows
+
+Open **PowerShell** and copy each block into it as a whole. You do not need to
+change its execution policy.
+
+**1. Install Git and Python:**
+
+```powershell
+winget install -e --id Git.Git; winget install -e --id Python.Python.3.12
+```
+
+If PowerShell asks whether you agree to the terms, type `Y` and press Enter. Allow
+the installers if Windows asks. Then close PowerShell and open it again, so that it
+finds both.
+
+**2. Download Photo Focus** into your user folder:
+
+```powershell
+cd "$env:USERPROFILE"
+git clone https://github.com/skyv04/photo-focus
+```
+
+**3. One-time setup.** It worked if the last line is `All local models verified.`
+
+```powershell
+cd "$env:USERPROFILE\photo-focus"
+$PY = "$env:USERPROFILE\.cache\photo-focus\venv-v1\Scripts\python.exe"
+py -3.12 -m venv "$env:USERPROFILE\.cache\photo-focus\venv-v1"
+& $PY -m pip install --only-binary=:all: -r skills\photo-focus\requirements.txt
+& $PY skills\photo-focus\scripts\models.py --fetch
+```
+
+**4. Improve a photo.** This works from any folder:
+
+```powershell
+& "$env:USERPROFILE\photo-focus\photo-focus.cmd" "$env:USERPROFILE\Pictures\group.jpg"
+```
+
+To get the path of your photo, hold Shift, right-click the photo in Explorer and
+choose **Copy as path**. The quotation marks are already included.
+
+**5. Optional: use the graphics card.** Everything works without this step, but a
+[rescue](#rescue-a-missed-focus) can take long on the processor alone.
+
+```powershell
+& "$env:USERPROFILE\.cache\photo-focus\venv-v1\Scripts\python.exe" -m pip install --only-binary=:all: -r "$env:USERPROFILE\photo-focus\skills\photo-focus\requirements-vulkan.txt"
 ```
 
 ### Linux
 
-**Not yet tested on desktop Linux.** The pinned packages have builds for x86-64
-and ARM64 with glibc 2.28 or later. Use Bash and make sure Python's `venv`
-module is installed. An NVIDIA GPU needs no further setup. Other GPUs need
-[one more package](#use-the-gpu).
+Open a terminal and copy each block into it as a whole.
 
-**One-time setup**
+**1. Install Git and Python.** On Ubuntu or Debian:
 
 ```bash
-python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
-PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
-"$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements.txt
-"$PY" skills/photo-focus/scripts/models.py --fetch
+sudo apt update && sudo apt install git python3-venv
 ```
 
-**Improve a photo**
+With an ARM processor, also add `libgfortran5 libgomp1` at the end of the line.
+
+On Fedora:
 
 ```bash
-./photo-focus "$HOME/Pictures/group.jpg"
+sudo dnf install git python3.12
+```
+
+Any other distribution works too if it has glibc 2.28 or newer and Python 3.11, 3.12,
+3.13 or 3.14 with the `venv` module.
+
+**2. Download Photo Focus** into your home folder:
+
+```bash
+cd ~ && git clone https://github.com/skyv04/photo-focus
+```
+
+**3. One-time setup.** On Fedora, write `python3.12` instead of `python3`. It worked
+if the last line is `All local models verified.`
+
+```bash
+cd ~/photo-focus
+PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
+python3 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip install --only-binary=:all: -r skills/photo-focus/requirements-termux.txt &&
+  "$PY" skills/photo-focus/scripts/models.py --fetch
+```
+
+This is the short package list that phones use as well. With an NVIDIA graphics card
+you can write `requirements.txt` instead of `requirements-termux.txt` to use CUDA. That
+downloads about 3 GB more.
+
+**4. Improve a photo.** This works from any folder:
+
+```bash
+~/photo-focus/photo-focus "$HOME/Pictures/group.jpg"
 ```
 
 ### Android (Termux)
 
-**Tested on ARM64 in Debian 12 under `proot-distro`.** The wheels need
-glibc, so use Debian's Python 3.11, not native Termux Python. The Termux
-requirements select CPU-only PyTorch instead of downloading several GB of
-NVIDIA libraries. They also install NCNN for optional Vulkan restoration.
+Photo Focus runs in Debian inside [Termux](https://f-droid.org/packages/com.termux/),
+because its packages do not support Termux's own Python. Copy each block as a whole.
 
-**One-time setup**
-
-In **Termux**, run `termux-setup-storage` once and grant access if you want
-to edit photos under `/sdcard`. With `proot-distro` 5, skip the first two
-lines if you already have Debian 12:
+**1. Install Debian.** Open Termux and allow access to your photos:
 
 ```sh
-pkg install proot-distro
-proot-distro install debian:12
-proot-distro login debian
+termux-setup-storage
 ```
 
-In **Debian**, install prerequisites as root:
+Then install Debian 12 and open it. If Termux asks a question, press Enter:
+
+```sh
+pkg upgrade && pkg install proot-distro &&
+  proot-distro install debian:12 &&
+  proot-distro login debian
+```
+
+From then on, `proot-distro login debian` is enough to open Debian.
+
+**2. Install Git and Python** in Debian. After step 1 you are there as root:
 
 ```sh
 apt update && apt install ca-certificates git libgfortran5 libgomp1 python3.11-venv
 ```
 
-As your usual Debian user, open your existing checkout or clone it under
-`$HOME` with `git clone https://github.com/skyv04/photo-focus && cd photo-focus`.
-Keep the checkout and virtual environment off `/sdcard`. Use `"$PY"` as
-shown, not a bare `python -m pip` that can change shared packages.
+If you have your own user in Debian, switch to it for the next steps.
+
+**3. Download Photo Focus** into your home folder in Debian, not to `/sdcard`:
 
 ```bash
+cd ~ && git clone https://github.com/skyv04/photo-focus
+```
+
+**4. One-time setup.** It worked if the last line is `All local models verified.`
+
+```bash
+cd ~/photo-focus
 PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 /usr/bin/python3.11 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
   "$PY" -m pip --require-virtualenv install --only-binary=:all: --no-cache-dir \
@@ -120,10 +234,10 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
   "$PY" skills/photo-focus/scripts/models.py --fetch
 ```
 
-**Improve a photo**
+**5. Improve a photo.** This works from any folder in Debian:
 
 ```bash
-./photo-focus "/sdcard/DCIM/Camera/group.jpg"
+~/photo-focus/photo-focus "/sdcard/DCIM/Camera/group.jpg"
 ```
 
 Edit one photo at a time and let the phone cool down in between. During
@@ -137,67 +251,23 @@ the colors in the photo decide where exactly the edge runs. That outline is an
 estimate, so look at hair, hands and edges. You can
 [correct it](#correct-the-outline).
 
-**Optional Adreno GPU**
-
-If `vulkaninfo --summary` inside Debian lists a hardware GPU (tested on
-Adreno 840 with Turnip), the command uses it without a flag. For an existing
-environment, first repeat the `"$PY" -m pip` step above to install the new pin.
-The Python packages do not install a Vulkan driver. A warning from another
-tool about `/sys/class/drm` does not require changing permissions.
-
-### Windows
-
-**Not yet tested on Windows.** Use **PowerShell** with x64 Python 3.12 and
-the `py` launcher. You do not need to activate the environment or change
-PowerShell's execution policy. Everything runs on the CPU unless you
-[add GPU support](#use-the-gpu).
-
-**One-time setup**
-
-```powershell
-py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
-$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"
-& $PY -m pip install --only-binary=:all: -r .\skills\photo-focus\requirements.txt
-& $PY .\skills\photo-focus\scripts\models.py --fetch
-```
-
-PyTorch and ONNX Runtime need Microsoft's C++ runtime, which many PCs already
-have. If a command ends with `DLL load failed`, install the latest x64
-[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
-and try again.
-
-**Improve a photo**
-
-```powershell
-.\photo-focus.cmd "$HOME\Pictures\group.jpg"
-```
+**Optional: Adreno GPU.** If `vulkaninfo --summary` inside Debian lists a hardware
+GPU (tested on Adreno 840 with Turnip), the command uses it by itself. The steps
+above do not install a Vulkan driver. A warning from another tool about
+`/sys/class/drm` does not require changing permissions.
 
 ### Use the GPU
 
 The command uses a GPU by itself wherever one is set up. That matters most for
 the [rescue](#rescue-a-missed-focus), which runs its network many times.
 
-| Platform | GPU | What it needs |
+| Device | GPU | What it needs |
 | --- | --- | --- |
-| macOS | Apple (Metal) | Nothing |
-| Linux | NVIDIA (CUDA) | A current driver |
-| Linux | AMD or Intel (Vulkan) | A Vulkan driver and one more package |
-| Windows | AMD, Intel or NVIDIA (Vulkan) | A Vulkan driver and one more package |
-| Debian in Termux | [Adreno](#android-termux) (Vulkan) | A Vulkan driver. The package is included. |
-
-On Linux and Windows, install the package for Vulkan into the same environment:
-
-**Linux**
-
-```bash
-"$HOME/.cache/photo-focus/venv-v1/bin/python" -m pip install --only-binary=:all: -r skills/photo-focus/requirements-vulkan.txt
-```
-
-**Windows (PowerShell)**
-
-```powershell
-& "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" -m pip install --only-binary=:all: -r .\skills\photo-focus\requirements-vulkan.txt
-```
+| Mac | Apple (Metal) | Nothing |
+| Windows PC | AMD, Intel or NVIDIA (Vulkan) | Step 5 of the [guide](#windows) and a current driver |
+| Linux PC | AMD, Intel or NVIDIA (Vulkan) | A Vulkan driver, such as `mesa-vulkan-drivers` for AMD and Intel |
+| Linux PC | NVIDIA (CUDA) | `requirements.txt` in step 3 of the [guide](#linux) and a current driver |
+| Android | Adreno (Vulkan) | A Vulkan driver in [Debian](#android-termux) |
 
 A line such as `USRNet: Metal on Apple M2.` or `Restormer: CPU.` tells you where
 the restoration network runs. For every photo, the GPU first has to give the
@@ -208,34 +278,63 @@ detection, segmentation and compositing always use the CPU.
 Tested so far: Vulkan on an Adreno GPU, and v1.0.1 with Metal on Apple silicon.
 The other combinations are new.
 
-### Use it from any folder
+### Shorter command
 
-On macOS and Linux, link the command into a folder on your `PATH`, for example:
+On a Mac, a Linux PC or an Android phone, you can shorten the command to
+`photo-focus "photo.jpg"`. Run this once and open a new terminal:
+
+**macOS**
 
 ```sh
-ln -s "$PWD/photo-focus" "$HOME/.local/bin/photo-focus"
+echo 'alias photo-focus="~/photo-focus/photo-focus"' >> ~/.zshrc
 ```
 
-Then `photo-focus "photo.jpg"` works everywhere.
+**Linux or Debian in Termux**
+
+```bash
+echo 'alias photo-focus="~/photo-focus/photo-focus"' >> ~/.bashrc
+```
 
 ### Update
 
-In a cloned folder, get the new version and the model for missed focus. The
-packages from `requirements.txt` have not changed since v1.0.1.
+This gets the new version and any model that is still missing. You do not have to
+delete anything or clone again. If Photo Focus is in another folder, open that one
+in the first line.
 
 **macOS or Linux** (including Debian in Termux)
 
 ```sh
-git pull
-"$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/models.py --fetch
+cd ~/photo-focus
+git pull &&
+  "$HOME/.cache/photo-focus/venv-v1/bin/python" skills/photo-focus/scripts/models.py --fetch
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
+cd "$env:USERPROFILE\photo-focus"
 git pull
-& "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe" .\skills\photo-focus\scripts\models.py --fetch
+& "$env:USERPROFILE\.cache\photo-focus\venv-v1\Scripts\python.exe" skills\photo-focus\scripts\models.py --fetch
 ```
+
+### If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `Photo Focus is not set up yet` | Do the one-time setup from your guide. |
+| `destination path 'photo-focus' already exists` | It is already downloaded. Type `cd ~/photo-focus`, then `git pull`, and continue with the next step. |
+| `Setup failed` | Repeat the one-time setup. It only downloads what is missing. If it names a damaged file, first delete that file in the folder `.cache/photo-focus/v1` in your home folder. |
+| `git`, `py`, `brew` or `python3.12` is not found | Close the terminal and open it again after step 1. |
+| `winget` is not recognized (Windows) | Install or update [App Installer](https://learn.microsoft.com/windows/package-manager/winget/) from the Microsoft Store. |
+| `DLL load failed` (Windows) | Install the latest x64 [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist). |
+| `ensurepip is not available` (Linux) | `python3-venv` is missing. Repeat step 1. |
+| `CERTIFICATE_VERIFY_FAILED` (Mac) | Run `Install Certificates.command` from the Python folder in Applications. |
+| `No matching distribution found` | This Python does not fit. You need a 64-bit Python 3.11, 3.12, 3.13 or 3.14, and on a Mac one for Apple chips. |
+| `No module named 'cv2'` | A script was started with another Python. Use the command from your guide. |
+| `Killed`, or Termux closes (Android) | Too little free memory. Close other apps and try again with one photo. |
+
+To start over, delete the folder `.cache/photo-focus/venv-v1` in your home folder and
+repeat the one-time setup. The models stay.
 
 ## Rescue a missed focus
 
@@ -334,16 +433,16 @@ none if that one refuses too.
 
 ## Copilot CLI
 
-Optional. After setup, register the `skills` directory once from the same
-folder. Run `copilot skill list` to confirm `photo-focus` is enabled, then
-start a new Copilot session and give it the full path to your photo.
+Optional. First [install](#install) Photo Focus. Then register its `skills` folder
+once. Run `copilot skill list` to confirm `photo-focus` is enabled, start a new
+Copilot session and give it the full path to your photo.
 
-| Platform | Run once in your terminal | Example in Copilot |
+| Device | Run once in your terminal | Example in Copilot |
 | --- | --- | --- |
-| macOS | `copilot skill add "$PWD/skills"` | `/photo-focus "/Users/you/Pictures/group.jpg"` |
-| Linux | `copilot skill add "$PWD/skills"` | `/photo-focus "/home/you/Pictures/group.jpg"` |
-| Termux (inside Debian) | `copilot skill add "$PWD/skills"` | `/photo-focus "/sdcard/DCIM/Camera/group.jpg"` |
-| Windows (PowerShell) | `copilot skill add "$PWD\skills"` | `/photo-focus "C:\Users\you\Pictures\group.jpg"` |
+| Mac | `copilot skill add "$HOME/photo-focus/skills"` | `/photo-focus "/Users/you/Pictures/group.jpg"` |
+| Windows PC (PowerShell) | `copilot skill add "$env:USERPROFILE\photo-focus\skills"` | `/photo-focus "C:\Users\you\Pictures\group.jpg"` |
+| Linux PC | `copilot skill add "$HOME/photo-focus/skills"` | `/photo-focus "/home/you/Pictures/group.jpg"` |
+| Android (inside Debian) | `copilot skill add "$HOME/photo-focus/skills"` | `/photo-focus "/sdcard/DCIM/Camera/group.jpg"` |
 
 Keep the registered folder in place. Other assistants can use the same
 [skill instructions](skills/photo-focus/SKILL.md) or invoke Python directly.
@@ -388,6 +487,7 @@ person or to correct the outline of the people.
 **macOS or Linux** (including Debian in Termux)
 
 ```sh
+cd ~/photo-focus
 PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 "$PY" skills/photo-focus/scripts/refocus.py "$HOME/Pictures/portrait.jpg"
 ```
@@ -395,8 +495,9 @@ PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 **Windows (PowerShell)**
 
 ```powershell
-$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"
-& $PY .\skills\photo-focus\scripts\refocus.py "$HOME\Pictures\portrait.jpg"
+cd "$env:USERPROFILE\photo-focus"
+$PY = "$env:USERPROFILE\.cache\photo-focus\venv-v1\Scripts\python.exe"
+& $PY skills\photo-focus\scripts\refocus.py "$env:USERPROFILE\Pictures\portrait.jpg"
 ```
 
 Add options before the photo path:
@@ -422,6 +523,7 @@ If hair, a hand or a person is missing from the outline, let `focus.py` save it
 as a mask, correct it in any image editor and use it for a second edit:
 
 ```bash
+cd ~/photo-focus
 PY="$HOME/.cache/photo-focus/venv-v1/bin/python"
 PHOTO="/sdcard/DCIM/Camera/group.jpg"
 REVIEW="$HOME/.cache/photo-focus/review"

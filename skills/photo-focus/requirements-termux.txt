@@ -1,4 +1,5 @@
-# Require the CPU build even if PyPI also offers a CUDA build for Linux ARM64.
+# For Android, and for Linux without CUDA: PyTorch for the CPU, which saves several GB
+# of NVIDIA libraries, and the package for Vulkan GPUs.
 --find-links https://download.pytorch.org/whl/cpu/torch/
 torch==2.14.1+cpu
 -r requirements-vulkan.txt

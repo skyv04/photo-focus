@@ -27,13 +27,13 @@ Set `ROOT` to the absolute folder containing this SKILL.md, not the current
 project. Use the existing pinned environment for your shell:
 
 - macOS or Linux (including Debian in Termux): `PY="$HOME/.cache/photo-focus/venv-v1/bin/python"`
-- Windows PowerShell: `$PY = "$HOME\.cache\photo-focus\venv-v1\Scripts\python.exe"`
+- Windows PowerShell: `$PY = "$env:USERPROFILE\.cache\photo-focus\venv-v1\Scripts\python.exe"`
 
 ### One-time setup
 
 Skip this step if already installed. Only when package and public model
-downloads are permitted, use the block for your platform. Use Python 3.12
-except on Debian 12 in Termux.
+downloads are permitted, use the block for your platform. Each needs a 64-bit
+Python 3.11, 3.12, 3.13 or 3.14, and macOS an Apple chip.
 
 **Debian 12 in Termux (ARM64)**
 
@@ -49,18 +49,29 @@ back to the generic Linux install or install into the system Python.
   "$PY" "$ROOT/scripts/models.py" --fetch
 ```
 
-**macOS or other Linux**
+**macOS**
 
 ```sh
-python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1"
-"$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements.txt"
-"$PY" "$ROOT/scripts/models.py" --fetch
+python3.12 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements.txt" &&
+  "$PY" "$ROOT/scripts/models.py" --fetch
 ```
+
+**Other Linux**
+
+```sh
+python3 -m venv "$HOME/.cache/photo-focus/venv-v1" &&
+  "$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements-termux.txt" &&
+  "$PY" "$ROOT/scripts/models.py" --fetch
+```
+
+If `python3` is newer than 3.14, as on Fedora 45, use `python3.12`. Only if the user
+wants CUDA on an NVIDIA GPU, use `requirements.txt`, which downloads about 3 GB more.
 
 **Windows PowerShell**
 
 ```powershell
-py -3.12 -m venv "$HOME\.cache\photo-focus\venv-v1"
+py -3.12 -m venv "$env:USERPROFILE\.cache\photo-focus\venv-v1"
 & $PY -m pip install --only-binary=:all: -r "$ROOT\requirements.txt"
 & $PY "$ROOT\scripts\models.py" --fetch
 ```
@@ -70,14 +81,10 @@ Visual C++ Redistributable (x64). Ask the user to install it.
 
 ### GPU
 
-`improve.py` uses a GPU by itself: Metal on macOS, an NVIDIA GPU on Linux, and an
-Adreno GPU in Termux if Debian has a Vulkan driver. On Windows, and on Linux with
-another GPU, that needs one more package. Install it into the same environment, only
-when package downloads are permitted:
-
-```sh
-"$PY" -m pip install --only-binary=:all: -r "$ROOT/requirements-vulkan.txt"
-```
+`improve.py` uses a GPU by itself if the system has a driver for it: Metal on
+macOS, CUDA or Vulkan on Linux, and Vulkan in Termux. Only Windows needs one more
+package. Install it into the same environment, only when package downloads are
+permitted:
 
 ```powershell
 & $PY -m pip install --only-binary=:all: -r "$ROOT\requirements-vulkan.txt"
